@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { validTag } from './releases';
+import { validTag } from './tags';
 import { isValidTimeZone } from './time';
 
 export const statsTableSchema = z.enum(['files', 'requests']);

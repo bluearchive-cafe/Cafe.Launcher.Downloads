@@ -1,0 +1,114 @@
+import type { TrafficRoute } from './router';
+
+export const PAGE_SIZE = 20;
+const prefix = '/v1/admin';
+
+export class ApiError extends Error {
+	status: number;
+	code: string;
+	details: unknown;
+
+	constructor(status: number, code: string, message: string, details?: unknown) {
+		super(message);
+		this.name = 'ApiError';
+		this.status = status;
+		this.code = code;
+		this.details = details;
+	}
+}
+
+interface ApiOptions {
+	method?: string;
+	signal?: AbortSignal;
+	acceptStatuses?: number[];
+}
+
+async function responseError(response: Response): Promise<ApiError> {
+	let body: { error?: { code?: string; message?: string; details?: unknown } } | null = null;
+	try {
+		body = await response.json();
+	} catch {
+		// Non-JSON proxy or platform error.
+	}
+	return new ApiError(
+		response.status,
+		body?.error?.code ?? 'http_error',
+		body?.error?.message ?? `HTTP ${response.status}`,
+		body?.error?.details,
+	);
+}
+
+export async function api<T>(path: string, token: string, options: ApiOptions = {}): Promise<T> {
+	const response = await fetch(prefix + path, {
+		method: options.method ?? 'GET',
+		signal: options.signal,
+		cache: 'no-store',
+		redirect: 'error',
+		headers: { Authorization: `Bearer ${token}` },
+	});
+	if (!response.ok && !options.acceptStatuses?.includes(response.status)) {
+		throw await responseError(response);
+	}
+	return response.json() as Promise<T>;
+}
+
+export async function apiCsv(path: string, token: string, signal?: AbortSignal): Promise<{ blob: Blob; filename: string }> {
+	const response = await fetch(prefix + path, {
+		signal,
+		cache: 'no-store',
+		redirect: 'error',
+		headers: { Authorization: `Bearer ${token}` },
+	});
+	if (!response.ok) throw await responseError(response);
+	const disposition = response.headers.get('Content-Disposition') ?? '';
+	const filename = /filename="([^"]+)"/.exec(disposition)?.[1] ?? 'stats.csv';
+	return { blob: await response.blob(), filename };
+}
+
+function queryFor(route: TrafficRoute, timeZone: string, paged: boolean): string {
+	const params = new URLSearchParams({
+		days: String(route.days),
+		tz: timeZone,
+		table: route.table,
+		order: route.order,
+	});
+	if (route.tag) params.set('tag', route.tag);
+	if (route.file) params.set('file', route.file);
+	if (route.sort) params.set('sort', route.sort);
+	if (paged) {
+		params.set('limit', String(PAGE_SIZE));
+		params.set('offset', String((route.page - 1) * PAGE_SIZE));
+	}
+	return params.toString();
+}
+
+export function statsPath(route: TrafficRoute, timeZone: string): string {
+	return `/stats?${queryFor(route, timeZone, true)}`;
+}
+
+export function exportPath(route: TrafficRoute, timeZone: string): string {
+	return `/stats/export?${queryFor(route, timeZone, false)}`;
+}
+
+export function errorMessage(error: unknown): string {
+	if (error instanceof ApiError) {
+		switch (error.code) {
+			case 'invalid_query':
+				return '请检查筛选条件、时区与排序参数。';
+			case 'unauthorized':
+				return '管理员令牌无效，请重新连接。';
+			case 'export_too_large': {
+				const total = (error.details as { total?: number } | undefined)?.total;
+				return typeof total === 'number'
+					? `匹配 ${total.toLocaleString('zh-CN')} 行，超过 10,000 行导出上限，请缩小筛选范围。`
+					: '匹配行数超过导出上限，请缩小筛选范围。';
+			}
+			case 'unavailable':
+				return '服务暂时不可用，请稍后重试。';
+			default:
+				return error.message;
+		}
+	}
+	if (error instanceof Error && error.name === 'AbortError') return '';
+	return '无法连接管理接口，请稍后重试。';
+}

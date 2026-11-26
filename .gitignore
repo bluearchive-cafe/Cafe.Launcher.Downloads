@@ -168,3 +168,6 @@ dist
 
 # Local operator credentials
 .secrets/
+
+# Generated admin bundle
+src/generated/

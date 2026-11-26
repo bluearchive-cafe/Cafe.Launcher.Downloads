@@ -96,7 +96,7 @@ app.get(admin, adminPage);
 app.get(`${admin}/`, adminPage);
 for (const [path, asset] of adminAssets) {
 	app.get(path, () => new Response(asset.body, {
-		headers: { 'Content-Type': asset.type, 'Cache-Control': 'no-cache' },
+		headers: { 'Content-Type': asset.type, 'Cache-Control': 'public, max-age=31536000, immutable' },
 	}));
 }
 openapi.get(`${API_PREFIX}/health`, Health);

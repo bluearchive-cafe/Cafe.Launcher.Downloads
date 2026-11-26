@@ -21,6 +21,6 @@
 			"node"
 		]
 	},
-	"exclude": ["node_modules", "dist", "test"],
-	"include": ["src", "worker-configuration.d.ts"]
+	"exclude": ["node_modules", "dist", "test", "src/admin"],
+	"include": ["src", "worker-configuration.d.ts", "vite.config.mts"]
 }

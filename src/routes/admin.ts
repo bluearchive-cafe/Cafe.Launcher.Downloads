@@ -1,24 +1,20 @@
 import { contentJson, OpenAPIRoute } from "chanfana";
 import { z } from "zod";
-import { ADMIN_CLIENT } from "../adminClient";
-import { ADMIN_PAGE } from "../adminPage";
-import { ADMIN_STYLE } from "../adminStyle";
+import { ADMIN_ASSETS, ADMIN_PAGE } from "../generated/adminAssets";
 import {
 	adminErrorSchema, statsQuerySchema, statsResponseSchema, syncResultSchema,
 	type StatsOrder, type StatsSort, type StatsTable,
 } from "../contracts";
 import { adminError, json } from "../http";
-import { API_PREFIX } from "../releases";
 import { defaultStatsSort, isStatsSortAllowed, readStatistics } from "../statistics";
 import { readSyncHistory, readSyncStatus, synchronize } from "../sync";
 import type { AppContext } from "../types";
 import { catalogResponse, readCatalog } from "./releases";
 
-const assets = API_PREFIX + "/admin/assets";
-export const adminAssets = new Map([
-	[assets + "/console.css", { type: "text/css; charset=utf-8", body: ADMIN_STYLE }],
-	[assets + "/console.js", { type: "text/javascript; charset=utf-8", body: ADMIN_CLIENT }],
-]);
+export const adminAssets = new Map<string, { type: string; body: string }>(ADMIN_ASSETS.map((asset) => [
+	asset.path,
+	{ type: asset.type, body: asset.body },
+]));
 
 export function adminPage(): Response {
 	return new Response(ADMIN_PAGE, {

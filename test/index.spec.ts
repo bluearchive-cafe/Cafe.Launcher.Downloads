@@ -3,6 +3,7 @@ import { createExecutionContext, waitOnExecutionContext, reset, createScheduledC
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import worker from '../src/index';
 import { parseRange } from '../src/http';
+import { ADMIN_ASSETS } from '../src/generated/adminAssets';
 import schema from '../migrations/0001_init.sql?raw';
 import bucketSchema from '../migrations/0002_traffic_bucket.sql?raw';
 import { cleanupStatistics } from '../src/statistics';
@@ -407,8 +408,11 @@ describe('download gateway', () => {
     expect((await call('/admin', { method: 'POST' })).response.status).toBe(405);
     expect((await call('/admin/status')).response.status).toBe(401);
     expect((await call('/admin/stats')).response.status).toBe(401);
-    expect((await call('/v1/admin/assets/console.js')).response.headers.get('Content-Type')).toContain('text/javascript');
-    expect((await call('/v1/admin/assets/console.css')).response.headers.get('Content-Type')).toContain('text/css');
+    const script = ADMIN_ASSETS.find((asset) => asset.type.includes('javascript'))!;
+    const style = ADMIN_ASSETS.find((asset) => asset.type.includes('css'))!;
+    expect((await call(script.path)).response.headers.get('Content-Type')).toContain('text/javascript');
+    expect((await call(style.path)).response.headers.get('Content-Type')).toContain('text/css');
+    expect(page.text).not.toContain('<script>');
   });
 
   it('rejects non-ASCII credentials with matching character length without throwing', async () => {

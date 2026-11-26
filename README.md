@@ -56,6 +56,8 @@ Worker 从 GitHub Releases 同步最近若干版本的资产到 R2，只在 `SHA
 
 - `src/index.ts` 导出 Worker 的 HTTP 和 Cron 入口，两条同步入口共用 `src/sync.ts` 中的批次逻辑；Cron 同时触发统计保留清理。
 - `src/time.ts` 负责 IANA 时区的本地日界与 DST；`src/contracts.ts` 是管理 API 的 zod 单一事实源。
+- `src/admin/` 是 Vite + Preact + Chart.js 管理面板；`src/generated/adminAssets.ts` 由 `npm run build:ui` 生成且不入库。
+- `vite.config.mts` 与 `scripts/build-admin.mjs` 负责面板构建、哈希资源与内嵌；`package.json` 的 `predev` / `pretest` / `pretypecheck` / `predeploy` 自动重建。
 - `src/app.ts` 统一注册规范路由、兼容别名、请求策略和错误处理。`src/middleware.ts` 负责鉴权、限流和请求统计。[Hono 中间件指南](https://hono.dev/docs/guides/middleware) · [Cloudflare Scheduled Handler 示例](https://developers.cloudflare.com/workers/runtime-apis/handlers/scheduled/)
 - `src/routes/` 按接口维护 Chanfana 路由与 OpenAPI 定义，文档中分别声明公开接口和管理接口的 Bearer 鉴权。[Chanfana Hono 示例](https://github.com/cloudflare/chanfana/blob/main/docs/getting-started.md)
 
@@ -71,13 +73,13 @@ npx wrangler d1 migrations apply cafe-launcher-downloads-stats --local
 npm run dev
 ```
 
-复制 `.dev.vars.example` 为 `.dev.vars` 配置本地令牌。测试在 workerd 中运行，R2 与缓存使用本地隔离存储。
+复制 `.dev.vars.example` 为 `.dev.vars` 配置本地令牌。`npm run dev` 会先构建面板，再并行启动 `wrangler dev`（8787）与 Vite（5173）；开发界面访问 `http://localhost:5173`，API 通过 Vite 代理到 Worker。生产页面由 Worker 在 `/v1/admin` 直接提供。测试在 workerd 中运行，R2 与缓存使用本地隔离存储；`npm test` 会通过 `pretest` 重建面板资源。
 
 ## 部署
 
 `ADMIN_TOKEN`、`DOWNLOAD_TOKEN` 与可选的 `GITHUB_TOKEN` 使用 `wrangler secret put` 配置，不写入仓库。部署到 Cloudflare 后，管理脚本 `scripts/Invoke-MirrorSync.ps1` 与 `scripts/Get-MirrorStatistics.ps1` 默认访问 `https://download.cafe-launcher.saibamidori.com`，并从 `.secrets/admin-token` 读取本地令牌副本（已忽略，不要提交）。`Get-MirrorStatistics.ps1` 支持 `-Days`、`-TimeZone`、`-Table`、`-Limit` 与 `-SummaryOnly`。
 
-`wrangler.jsonc` 中的 custom domain、R2、D1、限流与 Cron 绑定随部署保持绑定。
+`wrangler.jsonc` 中的 custom domain、R2、D1、限流与 Cron 绑定随部署保持绑定。`npm run deploy` 会通过 `predeploy` 自动执行 `build:ui`，生成的面板资源随 Worker 一起发布。
 
 生产数据库迁移分两步，避免部署窗口内旧 Worker 写入失败：
 

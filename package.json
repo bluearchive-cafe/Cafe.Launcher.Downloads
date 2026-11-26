@@ -4,22 +4,35 @@
   "private": true,
   "scripts": {
     "deploy": "wrangler deploy",
-    "dev": "wrangler dev",
+    "predeploy": "npm run build:ui",
+    "build:ui": "node scripts/build-admin.mjs",
+    "dev": "concurrently -k \"npm run dev:api\" \"npm run dev:ui\"",
+    "predev": "npm run build:ui",
+    "dev:api": "wrangler dev --port 8787",
+    "dev:ui": "vite",
+    "prestart": "npm run build:ui",
     "start": "wrangler dev",
     "cf-typegen": "wrangler types",
+    "pretest": "npm run build:ui",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit && tsc --noEmit -p test/tsconfig.json"
+    "pretypecheck": "npm run build:ui",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p test/tsconfig.json && tsc --noEmit -p src/admin/tsconfig.json"
   },
   "dependencies": {
     "chanfana": "^3.3.0",
+    "chart.js": "^4.6.2",
     "hono": "^4.12.12",
     "lucide-static": "^1.81.0",
+    "preact": "^11.2.0",
     "zod": "^4.3.6"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.4.3",
+    "@preact/preset-vite": "^2.10.6",
     "@types/node": "^26.6.6",
+    "concurrently": "^10.0.7",
     "typescript": "^5.5.2",
+    "vite": "^8.4.0",
     "vitest": "~5.0.3",
     "wrangler": "^4.158.0"
   }

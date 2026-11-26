@@ -1,3 +1,7 @@
+import { validTag } from './tags';
+
+export { validTag } from './tags';
+
 export const REPOSITORY = 'bluearchive-cafe/Cafe.Launcher.Avalonia';
 export const MAX_ASSET_BYTES = 512 * 1024 * 1024;
 export const MAX_MANIFEST_BYTES = 64 * 1024;
@@ -6,7 +10,6 @@ export const CATALOG_KEY = '_state/catalog.json';
 export const STATUS_KEY = '_state/sync.json';
 export const API_PREFIX = '/v1';
 
-const TAG = /^v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 const SUFFIXES = ['setup.exe', 'win-x64.zip', 'osx-arm64.zip', 'linux-x64.tar.gz', 'linux-x64.AppImage', 'linux-x64.deb', 'linux-x64.rpm', 'linux-x64.pkg.tar.zst'];
 
 export interface GitHubAsset {
@@ -39,10 +42,6 @@ export interface MirrorRelease {
   publishedAt: string;
   mirroredAt: string;
   files: MirrorFile[];
-}
-
-export function validTag(tag: string): boolean {
-  return typeof tag === 'string' && tag.length <= 100 && TAG.test(tag);
 }
 
 export function validName(tag: string, name: string): boolean {
