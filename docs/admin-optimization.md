@@ -1,7 +1,7 @@
 # 管理面板与统计 API 优化方案
 
-> 状态：设计已确认，待实施  
-> 日期：2026-11-26  
+> 状态：Phase 1–2 已实施；Phase 3（Playwright/CI）待做
+> 日期：2026-11-26
 > 范围：管理面板、`/v1/admin` API、统计写入与读取。公开下载/目录 API 与同步核心保持不变。
 
 ## 1. 目标与边界
@@ -248,15 +248,15 @@ LIMIT ? OFFSET ?;
 
 ### 5.7 迁移与归档
 
-采用**两段式迁移**，避免部署窗口内的写入失败：
+采用**兼容旧 Worker 的迁移**，避免部署窗口内的写入失败：
 
 1. `migrations/0002_traffic_bucket.sql`
-   - 仅创建 `traffic_bucket`；保留 `traffic_daily`。
-   - 先应用迁移，再部署新 Worker。旧 Worker 仍写 `traffic_daily`，新 Worker 写 `traffic_bucket`；两者互不影响。
-2. 部署新 Worker（含新面板），验证统计、CSV、时区与保留清理。
-3. `migrations/0003_archive_traffic_daily.sql`
-   - `ALTER TABLE traffic_daily RENAME TO traffic_daily_utc_archive;`
-   - 此步之后旧 Worker 不能回滚运行；确认新版本稳定后再执行。
+   - 创建 `traffic_bucket`；保留 `traffic_daily`。
+2. `migrations/0003_archive_traffic_daily.sql`
+   - 创建 `traffic_daily_utc_archive`，并用 `INSERT OR IGNORE ... SELECT` 复制旧数据；**不重命名、不删除** `traffic_daily`。
+   - 旧 Worker 在部署窗口内仍可正常读写；重复执行是幂等的。
+3. 部署新 Worker（含新面板），验证统计、CSV、时区与保留清理。
+4. 验证稳定后可手动 `DROP TABLE traffic_daily`；如需补抓部署窗口内的最后一批旧数据，可在部署后再执行一次 `INSERT OR IGNORE ... SELECT`。
 
 迁移后 `traffic_bucket` 从零开始；面板对切换前的日期显示「无数据」，不参与汇总与图表。旧数据保留在归档表，可人工查询。
 
@@ -575,22 +575,16 @@ playwright.config.ts
 ### 9.2 发布顺序
 
 1. 本地：`npm ci`、`npm run typecheck`、`npm test`、`npm run test:unit`、`npm run test:e2e`。
-2. 应用 `0002_traffic_bucket.sql`（remote）。
+2. 应用 `0002_traffic_bucket.sql` 与 `0003_archive_traffic_daily.sql`（remote）。`0003` 只复制旧表，旧 Worker 仍可运行。
 3. `npm run deploy`（构建面板 + 部署 Worker）。
 4. 冒烟：登录、统计、时区、分页、CSV、版本、同步。
 5. 观察日志：`statistics_write_failed`、`statistics_cleanup_failed`、5xx。
-6. 应用 `0003_archive_traffic_daily.sql`（remote）——此步后旧 Worker 不可回滚运行。
-7. 再次冒烟与只读容量检查。
+6. 可选：再执行一次 `0003` 中的 `INSERT OR IGNORE ... SELECT` 补抓部署窗口内的旧数据；确认稳定后可 `DROP TABLE traffic_daily`。
 
 ### 9.3 回滚
 
-- **0003 之前**：直接重新部署上一版本 Worker；旧代码继续写仍存在的 `traffic_daily`。`traffic_bucket` 中的新数据保留但不被读取，后续可重新部署新版本继续。
-- **0003 之后**：先把 `traffic_daily_utc_archive` 改回 `traffic_daily`，再部署旧版本：
-
-```sql
-ALTER TABLE traffic_daily_utc_archive RENAME TO traffic_daily;
-```
-
+- 直接重新部署上一版本 Worker；`traffic_daily` 未被重命名或删除，旧代码继续写入。`traffic_bucket` 中的新数据保留但不被读取，后续可重新部署新版本继续。
+- 若已在验证后手动 `DROP TABLE traffic_daily`，回滚需要先按 `0001_init.sql` 重建该表结构；常规回滚窗口内不要提前删除。
 - 回滚窗口内 `traffic_daily` 可能缺少新版本期间的数据；这是可接受的回滚代价，不回填。
 
 ### 9.4 验收清单
@@ -610,7 +604,7 @@ ALTER TABLE traffic_daily_utc_archive RENAME TO traffic_daily;
 | --- | --- |
 | 时区/DST 计算错误 | 纯函数测试 + 多时区 E2E；15 分钟桶对齐所有现行偏移；边界断言 |
 | 15 分钟桶行数增长 | 92 天保留；两周后只读容量检查；超阈值再评估小时桶/降采样 |
-| 迁移顺序导致写入失败 | 先加表后部署；归档改名放到验证之后；回滚 SQL 已文档化 |
+| 迁移顺序导致写入失败 | 先加表；归档用幂等复制而非改名，旧 Worker 在部署窗口内仍可运行 |
 | 新面板回归 | 迁移前梳理现有行为清单；E2E 覆盖登录/统计/版本/同步；保留旧模块直到验收 |
 | Chart.js 可访问性 | canvas `role="img"` + 隐藏数据表 + 键盘前后一天 + axe |
 | D1 绑定参数限制 | 服务端生成的日期/epoch 内联；用户输入全部绑定；90 行 CTE 可控 |
@@ -641,7 +635,7 @@ ALTER TABLE traffic_daily_utc_archive RENAME TO traffic_daily;
 | `src/admin/**` | 新增：Preact 面板、路由、API、组件、CSS |
 | `src/adminPage.ts`、`src/adminStyle.ts`、`src/adminClient.ts` | 迁移完成后删除 |
 | `migrations/0002_traffic_bucket.sql` | 新建 15 分钟桶 |
-| `migrations/0003_archive_traffic_daily.sql` | 旧表改名归档 |
+| `migrations/0003_archive_traffic_daily.sql` | 旧表幂等复制归档 |
 | `scripts/build-admin.mjs` | Vite 构建 + 生成资产模块 |
 | `scripts/prepare-e2e.mjs` | E2E 本地 D1/R2 种子 |
 | `scripts/Get-MirrorStatistics.ps1` | 新参数 |

@@ -81,14 +81,13 @@ npm run dev
 
 `wrangler.jsonc` 中的 custom domain、R2、D1、限流与 Cron 绑定随部署保持绑定。`npm run deploy` 会通过 `predeploy` 自动执行 `build:ui`，生成的面板资源随 Worker 一起发布。
 
-生产数据库迁移分两步，避免部署窗口内旧 Worker 写入失败：
-
-1. 应用 `0002_traffic_bucket.sql`（remote），再部署包含新统计与面板的 Worker。
-2. 冒烟通过后应用 `0003_archive_traffic_daily.sql`，把旧 UTC 日桶改名为 `traffic_daily_utc_archive`。此步之后旧 Worker 不能直接回滚运行。
+生产数据库可以一次应用待处理迁移再部署：`0003` 会**复制**旧 UTC 日桶到 `traffic_daily_utc_archive`，不会重命名或删除 `traffic_daily`，因此部署窗口内旧 Worker 仍可正常读写，回滚也只需重新部署上一版本。新 Worker 不再使用 `traffic_daily`；验证稳定后可手动执行 `DROP TABLE traffic_daily` 清理。
 
 ```powershell
 npx wrangler d1 migrations apply cafe-launcher-downloads-stats --remote
 ```
+
+应用迁移 → 部署新 Worker → 冒烟统计/CSV/时区/同步；如需保留切换窗口内的最后一批旧数据，可在部署后再执行一次 `0003` 中的 `INSERT OR IGNORE ... SELECT`。
 
 [Cloudflare D1 迁移文档](https://developers.cloudflare.com/d1/reference/migrations/)
 
