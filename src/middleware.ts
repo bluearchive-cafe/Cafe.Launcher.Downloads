@@ -11,7 +11,7 @@ export const requestAudit = createMiddleware<AppEnv>(async (c, next) => {
 
 	c.header('X-Content-Type-Options', 'nosniff');
 	c.header('Referrer-Policy', 'no-referrer');
-	if (audit.route === 'download') c.header('X-Mirror-Source', audit.source);
+	if (audit.route === 'download' && c.res.status !== 429) c.header('X-Mirror-Source', audit.source);
 	const requestMethod = c.req.raw.method;
 	const method = ['GET', 'HEAD', 'POST', 'OPTIONS'].includes(requestMethod) ? requestMethod : 'OTHER';
 	const { status, headers } = c.res;
@@ -39,5 +39,9 @@ export async function publicAccess(c: AppContext): Promise<Response | undefined>
 	}
 	// Limit anonymous traffic by IP without including the IP in request metrics.
 	const { success } = await c.env.DOWNLOAD_LIMITER.limit({ key: request.headers.get('CF-Connecting-IP') ?? 'local' });
-	if (!success) return errorResponse(429, 'Too many requests', { 'Retry-After': '60' });
+	if (!success) {
+		const asset = c.get('downloadAsset');
+		if (asset) Object.assign(c.get('audit'), asset, { route: 'download' });
+		return errorResponse(429, 'Too many requests', { 'Retry-After': '60' });
+	}
 }

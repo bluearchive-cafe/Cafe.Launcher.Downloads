@@ -318,6 +318,45 @@ describe('download gateway', () => {
     expect(blocked.response.headers.get('Retry-After')).toBe('60');
   });
 
+  it.each([
+    ['GET', downloadPath(tag, setup)],
+    ['HEAD', `/downloads/%76${tag.slice(1)}/%43${setup.slice(1)}`],
+  ])('records the validated asset for a rate-limited %s download', async (method, path) => {
+    await seed();
+    const clientIp = '192.0.2.10';
+    const log = vi.spyOn(console, 'log');
+    const { response } = await call(path, { method, headers: { 'CF-Connecting-IP': clientIp } }, {
+      DOWNLOAD_LIMITER: { limit: async () => ({ success: false }) },
+    });
+    expect(response.status).toBe(429);
+    expect(response.headers.get('X-Mirror-Source')).toBeNull();
+    const metric = { route: 'download', tag, file: setup, method, source: 'none', status: 429 };
+    expect(log).toHaveBeenCalledWith(expect.objectContaining({ event: 'download_request', ...metric, responseBytes: 0 }));
+    expect(JSON.stringify(log.mock.calls)).not.toContain(clientIp);
+
+    const stats = await call(`/v1/admin/stats?tag=${tag}&file=${setup}`, {
+      headers: { Authorization: 'Bearer test-administrator-token' },
+    });
+    const data = JSON.parse(stats.text);
+    expect(data.rows).toEqual([expect.objectContaining({ ...metric, requests: 1, declaredResponseBytes: 0 })]);
+    expect(data.downloads).toBe(0);
+    expect(data.fileDownloads.files).toEqual([]);
+  });
+
+  it.each([
+    ['/v1/health', 429],
+    [`/${downloadPath(tag, setup)}`, 429],
+    [`/v1/downloads/${tag}/%ZZ`, 429],
+    [`/v1/downloads/${tag}/Cafe.Launcher_v9.9.9_setup.exe`, 429],
+    [`${downloadPath(tag, setup)}?token=sensitive-query`, 400],
+  ])('does not attribute rejected path %s to a download', async (path, status) => {
+    const log = vi.spyOn(console, 'log');
+    const { response } = await call(path, {}, { DOWNLOAD_LIMITER: { limit: async () => ({ success: false }) } });
+    expect(response.status).toBe(status);
+    expect(log).toHaveBeenCalledWith(expect.objectContaining({ route: 'unknown', tag: '', file: '', status }));
+    expect(JSON.stringify(log.mock.calls)).not.toContain('sensitive-query');
+  });
+
   it('audits binding failures and responds with a sanitized 503', async () => {
     const log = vi.spyOn(console, 'log');
     const { response, text } = await call('/v1/health', {}, {

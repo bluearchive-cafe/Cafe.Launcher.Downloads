@@ -67,11 +67,18 @@ export const ADMIN_PAGE = `<!doctype html>
             <div><dt>错误请求</dt><dd id="errors">—</dd></div>
           </dl>
           <div class="panel chart-panel">
-            <div class="chart-header"><h2>每日请求</h2><p id="chart-value" class="muted"></p></div>
-            <div id="chart" class="chart" aria-label="每日请求趋势，使用左右方向键查看相邻日期" hidden>
+            <div class="chart-header">
+              <h2 id="chart-title">每日请求</h2>
+              <div id="chart-controls" class="chart-controls" role="group" aria-label="查看每日请求量" hidden>
+                <button id="chart-previous" type="button" aria-label="前一天">${icon(ChevronLeft)}</button>
+                <output id="chart-value"></output>
+                <button id="chart-next" type="button" aria-label="后一天">${icon(ChevronRight)}</button>
+              </div>
+            </div>
+            <div id="chart" class="chart" role="group" aria-labelledby="chart-title" hidden>
               <div id="chart-axis" class="chart-axis" aria-hidden="true"></div>
               <div class="chart-main">
-                <div id="chart-bars" class="chart-bars"></div>
+                <div id="chart-bars" class="chart-bars" role="group" aria-label="按日期浏览柱形，使用左右方向键切换"></div>
                 <div id="chart-dates" class="chart-dates" aria-hidden="true"></div>
               </div>
             </div>
@@ -83,13 +90,15 @@ export const ADMIN_PAGE = `<!doctype html>
               <button type="button" data-table="requests" aria-pressed="false">请求明细</button>
             </div>
             <form id="filters" class="filters">
-              <label>文件名 <input id="file-filter" placeholder="搜索文件名（支持关键词）" maxlength="200"></label>
+              <label>文件名 <input id="file-filter" placeholder="文件名关键词" maxlength="200"></label>
               <label>发布版本 <input id="tag-filter" list="tag-options" placeholder="全部版本" maxlength="100"><datalist id="tag-options"></datalist></label>
               <button type="submit">查询</button>
               <button id="reset-filters" type="button" hidden>清除筛选</button>
             </form>
-            <div class="table-scroll" tabindex="0" role="region" aria-label="流量统计表">
-              <table><thead id="traffic-head"></thead><tbody id="traffic-rows"></tbody></table>
+            <p id="traffic-scroll-hint" class="muted scroll-hint" hidden>横向滚动可查看其余列</p>
+            <div id="traffic-scroll" class="table-scroll" role="region" aria-label="流量统计表">
+              <table id="traffic-table" hidden><thead id="traffic-head"></thead><tbody id="traffic-rows"></tbody></table>
+              <p id="traffic-empty" class="empty">等待统计数据。</p>
             </div>
             <div class="table-footer">
               <p id="traffic-note" class="muted"></p>

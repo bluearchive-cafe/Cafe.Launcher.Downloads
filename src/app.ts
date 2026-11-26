@@ -3,7 +3,7 @@ import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { errorResponse, methodNotAllowed } from './http';
 import { adminAccess, publicAccess, requestAudit } from './middleware';
-import { API_PREFIX } from './releases';
+import { API_PREFIX, validName, validTag } from './releases';
 import { AdminCatalog, AdminStats, AdminStatus, AdminSync, AdminSyncHistory, adminAssets, adminPage } from './routes/admin';
 import { DownloadAsset } from './routes/download';
 import { Health } from './routes/health';
@@ -11,6 +11,7 @@ import { ReleaseCatalog } from './routes/releases';
 import type { AppEnv } from './types';
 
 const admin = `${API_PREFIX}/admin`;
+const downloadRoute = `${API_PREFIX}/downloads/:tag/:file`;
 const docs = '/docs';
 const redoc = '/redocs';
 const schema = '/openapi.json';
@@ -35,6 +36,11 @@ export const app = new Hono<AppEnv>({
 
 // Register middleware before Chanfana creates the documentation routes.
 app.use(requestAudit);
+app.use(downloadRoute, async (c, next) => {
+	const { tag, file } = c.req.param();
+	if (validTag(tag) && validName(tag, file)) c.set('downloadAsset', { tag, file });
+	await next();
+});
 app.use(async (c, next) => {
 	const path = c.req.path;
 	if (path !== `${admin}/stats` && new URL(c.req.url).search) {
@@ -91,7 +97,7 @@ for (const [path, asset] of adminAssets) {
 }
 openapi.get(`${API_PREFIX}/health`, Health);
 openapi.get(`${API_PREFIX}/releases`, ReleaseCatalog);
-openapi.get(`${API_PREFIX}/downloads/:tag/:file`, DownloadAsset);
+openapi.get(downloadRoute, DownloadAsset);
 openapi.get(`${admin}/status`, AdminStatus);
 openapi.get(`${admin}/stats`, AdminStats);
 openapi.get(`${admin}/releases`, AdminCatalog);

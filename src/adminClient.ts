@@ -14,6 +14,15 @@ export const ADMIN_CLIENT = String.raw`(() => {
   const numberFormat = new Intl.NumberFormat('zh-CN');
   const compactNumber = new Intl.NumberFormat('zh-CN', { notation: 'compact' });
   const byteFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 });
+  const fileColumns = [
+    ['文件名', 'traffic-file'], ['发布版本', 'traffic-version'],
+    ['完整下载', 'num traffic-count'], ['完整下载流量', 'num traffic-bytes'],
+  ];
+  const requestColumns = [
+    ['日期（UTC）', 'traffic-date'], ['文件名', 'traffic-file'], ['HTTP', 'traffic-status'],
+    ['请求量', 'num traffic-count'], ['响应流量', 'num traffic-bytes'], ['处理耗时合计', 'num traffic-duration'],
+    ['路由', 'traffic-route'], ['版本', 'traffic-version'], ['方法', 'traffic-method'], ['来源', 'traffic-source'],
+  ];
 
   let token = readToken();
   let session = 0;
@@ -220,14 +229,20 @@ export const ADMIN_CLIENT = String.raw`(() => {
   function renderChart(daily) {
     const highest = Math.max(0, ...daily.map(row => row.requests));
     const bars = byId('chart-bars');
-    const values = byId('chart-value');
+    const value = byId('chart-value');
+    const previous = byId('chart-previous');
+    const next = byId('chart-next');
     const axis = byId('chart-axis');
     const dates = byId('chart-dates');
     bars.replaceChildren();
+    bars.onpointerleave = null;
     axis.replaceChildren();
     dates.replaceChildren();
-    values.textContent = '';
+    value.replaceChildren();
+    previous.onclick = null;
+    next.onclick = null;
     byId('chart').hidden = !highest;
+    byId('chart-controls').hidden = !highest;
     byId('chart-empty').hidden = Boolean(highest);
     byId('chart-empty').textContent = daily.length ? '所选日期内没有请求。' : '等待统计数据。';
     if (!highest) return;
@@ -236,67 +251,105 @@ export const ADMIN_CLIENT = String.raw`(() => {
     const magnitude = 10 ** Math.floor(Math.log10(targetStep));
     const step = [1, 2, 2.5, 5, 10].map(unit => Math.ceil(unit * magnitude)).find(unit => unit >= targetStep);
     const scale = 4 * step;
-    for (let tick = 4; tick >= 0; tick--) axis.append(element('span', compactNumber.format(tick * scale / 4)));
+    const axisFormat = scale >= 100_000 ? compactNumber : numberFormat;
+    for (let tick = 4; tick >= 0; tick--) axis.append(element('span', axisFormat.format(tick * step)));
 
-    const activeIndex = daily.length - 1;
+    bars.parentElement.style.setProperty('--days', daily.length);
+    const lastIndex = daily.length - 1;
+    let selected = -1;
+    let displayed = -1;
     const buttons = daily.map((row, index) => {
-      const label = row.day + ' · ' + numberFormat.format(row.requests) + ' 次请求';
       const button = element('button');
       button.type = 'button';
-      button.tabIndex = index === activeIndex ? 0 : -1;
-      button.setAttribute('aria-label', label);
-      const bar = element('span');
+      button.tabIndex = -1;
+      button.setAttribute('aria-label', row.day + '，' + numberFormat.format(row.requests) + ' 次请求');
+      button.setAttribute('aria-pressed', 'false');
+      const bar = element('span', undefined, row.requests ? 'chart-bar' : 'chart-bar zero');
       bar.style.height = (row.requests * 100 / scale) + '%';
       button.append(bar);
-      for (const event of ['focus', 'mouseenter']) {
-        button.addEventListener(event, () => { values.textContent = label; });
-      }
-      button.addEventListener('focus', () => {
-        bars.querySelector('[tabindex="0"]')?.setAttribute('tabindex', '-1');
-        button.tabIndex = 0;
+      button.addEventListener('pointermove', event => {
+        if (event.pointerType !== 'touch') showDay(index);
       });
+      button.addEventListener('focus', () => selectDay(index));
+      button.addEventListener('click', () => selectDay(index));
       button.addEventListener('keydown', event => {
         const target = {
-          ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: activeIndex,
+          ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: lastIndex,
         }[event.key];
         if (target === undefined) return;
         event.preventDefault();
-        buttons[Math.max(0, Math.min(activeIndex, target))].focus();
+        buttons[Math.max(0, Math.min(lastIndex, target))].focus();
       });
       return button;
     });
+
+    function showDay(index) {
+      if (index === displayed) return;
+      buttons[displayed]?.removeAttribute('data-active');
+      buttons[index].setAttribute('data-active', '');
+      displayed = index;
+      const row = daily[index];
+      const date = element('time', row.day);
+      date.dateTime = row.day;
+      value.replaceChildren(date, ' · ', element('strong', numberFormat.format(row.requests)), ' 次请求');
+    }
+
+    function selectDay(index) {
+      if (index < 0 || index > lastIndex) return;
+      if (selected >= 0) {
+        buttons[selected].tabIndex = -1;
+        buttons[selected].setAttribute('aria-pressed', 'false');
+      }
+      selected = index;
+      buttons[index].tabIndex = 0;
+      buttons[index].setAttribute('aria-pressed', 'true');
+      previous.setAttribute('aria-disabled', String(index === 0));
+      next.setAttribute('aria-disabled', String(index === lastIndex));
+      showDay(index);
+    }
+
     bars.append(...buttons);
+    bars.onpointerleave = () => showDay(selected);
+    previous.onclick = () => selectDay(selected - 1);
+    next.onclick = () => selectDay(selected + 1);
+    selectDay(lastIndex);
     const ticks = daily.length <= 7 ? daily.length : 5;
-    dates.classList.toggle('full', ticks === daily.length);
+    dates.classList.toggle('week', ticks === 7);
     for (let i = 0; i < ticks; i++) {
-      const index = ticks === 1 ? 0 : Math.round(i * activeIndex / (ticks - 1));
-      dates.append(element('span', daily[index].day.slice(5)));
+      const index = ticks === 1 ? 0 : Math.round(i * lastIndex / (ticks - 1));
+      const tick = element('span');
+      const date = element('time', daily[index].day.slice(5));
+      date.dateTime = daily[index].day;
+      tick.style.gridColumn = String(index + 1);
+      tick.append(date);
+      dates.append(tick);
     }
   }
 
-  function tableHead(headers) {
+  function tableHead(headers, classes = []) {
     const row = element('tr');
-    headers.forEach(name => {
-      const cell = element('th', name);
+    headers.forEach((name, index) => {
+      const cell = element('th', name, classes[index]);
       cell.scope = 'col';
       row.append(cell);
     });
     return row;
   }
 
-  function tableRow(values, numerical = Infinity) {
+  function tableRow(values, classes = []) {
     const row = element('tr');
     values.forEach((value, index) => {
-      row.append(element('td', value, index >= numerical ? 'num' : ''));
+      const cell = element('td', undefined, classes[index]);
+      cell.append(value);
+      row.append(cell);
     });
     return row;
   }
 
   function renderTable() {
     const fileTable = table === 'files';
-    const headers = fileTable
-      ? ['文件名', '发布版本', '完整下载', '完整下载流量']
-      : ['日期（UTC）', '路由', '版本', '文件名', '方法', '来源', 'HTTP', '请求量', '响应流量', '处理耗时合计'];
+    const columns = fileTable ? fileColumns : requestColumns;
+    const classes = columns.map(([, className]) => className);
     const rows = (fileTable ? statistics?.fileDownloads.files : statistics?.rows) ?? [];
     const count = rows.length;
     const pageCount = Math.max(1, Math.ceil(count / pageSize));
@@ -306,24 +359,27 @@ export const ADMIN_CLIENT = String.raw`(() => {
     for (const button of byId('traffic-tabs').querySelectorAll('button')) {
       button.setAttribute('aria-pressed', String(button.dataset.table === table));
     }
-    byId('traffic-head').replaceChildren(tableHead(headers));
-    const body = byId('traffic-rows');
-    body.replaceChildren(...rows.slice(page * pageSize, (page + 1) * pageSize).map(row => {
+    const grid = byId('traffic-table');
+    if (grid.dataset.table !== table) byId('traffic-scroll').scrollLeft = 0;
+    grid.dataset.table = table;
+    grid.hidden = !count;
+    const empty = byId('traffic-empty');
+    empty.hidden = Boolean(count);
+    empty.textContent = statistics ? '所选条件下没有记录。' : '等待统计数据。';
+    byId('traffic-head').replaceChildren(tableHead(columns.map(([label]) => label), classes));
+    const start = page * pageSize;
+    const end = Math.min(start + pageSize, count);
+    byId('traffic-rows').replaceChildren(...rows.slice(start, end).map(row => {
       const bytes = formatBytes(row.declaredResponseBytes);
-      return fileTable
-        ? tableRow([row.file || '—', row.tag || '—', numberFormat.format(row.downloads), bytes], 2)
-        : tableRow([row.day, row.route, row.tag || '—', row.file || '—', row.method, row.source,
-          row.status, numberFormat.format(row.requests), bytes, numberFormat.format(row.handlerMs) + ' ms'], 6);
+      if (fileTable) return tableRow([row.file || '—', row.tag || '—', numberFormat.format(row.downloads), bytes], classes);
+      const status = element('span', row.status, 'http-code');
+      status.dataset.family = String(Math.floor(row.status / 100));
+      return tableRow([row.day, row.file || '—', status, numberFormat.format(row.requests), bytes,
+        numberFormat.format(row.handlerMs) + ' ms', row.route, row.tag || '—', row.method, row.source], classes);
     }));
-    if (!count) {
-      const row = element('tr');
-      const cell = element('td', statistics ? '所选条件下没有记录。' : '等待统计数据。', 'empty');
-      cell.colSpan = headers.length;
-      row.append(cell);
-      body.append(row);
-    }
-    byId('traffic-note').textContent = statistics
-      ? (rowsTruncated ? '结果已截断，显示前 ' : '共 ') + numberFormat.format(count) + ' 条记录'
+    byId('traffic-note').textContent = count
+      ? '第 ' + numberFormat.format(start + 1) + '–' + numberFormat.format(end) + ' 条 · '
+        + (rowsTruncated ? '仅显示前 ' : '共 ') + numberFormat.format(count) + ' 条'
       : '';
     byId('metric-note').textContent = statistics
       ? '完整下载按 GET 200 计数。总响应流量包含 GET 200/206 的声明字节。'
@@ -568,6 +624,21 @@ export const ADMIN_CLIENT = String.raw`(() => {
   });
   byId('previous').addEventListener('click', () => { page--; renderTable(); });
   byId('next').addEventListener('click', () => { page++; renderTable(); });
+  const scroll = byId('traffic-scroll');
+  const scrollHint = byId('traffic-scroll-hint');
+  const tableResize = new ResizeObserver(() => {
+    const overflow = scroll.scrollWidth > scroll.clientWidth;
+    scrollHint.hidden = !overflow;
+    if (overflow) {
+      scroll.tabIndex = 0;
+      scroll.setAttribute('aria-describedby', scrollHint.id);
+    } else {
+      scroll.removeAttribute('tabindex');
+      scroll.removeAttribute('aria-describedby');
+    }
+  });
+  tableResize.observe(scroll);
+  tableResize.observe(byId('traffic-table'));
   byId('release-search').addEventListener('input', renderReleaseList);
   byId('refresh').addEventListener('click', () => refresh());
   byId('start-sync').addEventListener('click', startSync);

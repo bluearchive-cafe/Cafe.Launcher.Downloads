@@ -75,7 +75,7 @@ export async function readStatistics(db: D1Database, { days, tag, file }: Statis
     db.prepare(`SELECT tag, file,
       SUM(CASE WHEN ${fullDownload} THEN requests ELSE 0 END) AS downloads,
       SUM(CASE WHEN ${fullDownload} THEN response_bytes ELSE 0 END) AS declaredResponseBytes
-      FROM traffic_daily WHERE ${where} AND route = 'download'
+      FROM traffic_daily WHERE ${where} AND route = 'download' AND status <> 429
       GROUP BY tag, file ORDER BY downloads DESC, declaredResponseBytes DESC, tag, file LIMIT ?`).bind(...values, fileLimit + 1),
   ]);
   const byDay = new Map((dailyRows as D1Result<DailyTraffic>).results.map(row => [row.day, row]));

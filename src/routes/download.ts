@@ -7,8 +7,6 @@ import {
 	objectKey,
 	readJson,
 	releaseKey,
-	validName,
-	validTag,
 	type MirrorRelease,
 } from "../releases";
 import type { AppContext } from "../types";
@@ -44,8 +42,9 @@ export class DownloadAsset extends OpenAPIRoute {
 
 	async handle(c: AppContext) {
 		const request = c.req.raw;
-		const { params: { tag, file: name } } = await this.getValidatedData<typeof this.schema>();
-		if (!validTag(tag) || !validName(tag, name)) return errorResponse(404, "Not found");
+		const asset = c.get("downloadAsset");
+		if (!asset) return errorResponse(404, "Not found");
+		const { tag, file: name } = asset;
 		const audit = c.get("audit");
 		audit.route = "download";
 		const release = await readJson<MirrorRelease>(c.env.RELEASES, releaseKey(tag));
