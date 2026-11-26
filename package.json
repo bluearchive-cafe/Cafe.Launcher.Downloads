@@ -13,6 +13,7 @@
   "dependencies": {
     "chanfana": "^3.3.0",
     "hono": "^4.12.12",
+    "lucide-static": "^1.81.0",
     "zod": "^4.3.6"
   },
   "devDependencies": {

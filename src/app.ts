@@ -4,7 +4,7 @@ import { HTTPException } from 'hono/http-exception';
 import { errorResponse, methodNotAllowed } from './http';
 import { adminAccess, publicAccess, requestAudit } from './middleware';
 import { API_PREFIX } from './releases';
-import { AdminStats, AdminStatus, AdminSync, adminPage } from './routes/admin';
+import { AdminCatalog, AdminStats, AdminStatus, AdminSync, AdminSyncHistory, adminAssets, adminPage } from './routes/admin';
 import { DownloadAsset } from './routes/download';
 import { Health } from './routes/health';
 import { ReleaseCatalog } from './routes/releases';
@@ -36,9 +36,11 @@ export const app = new Hono<AppEnv>({
 // Register middleware before Chanfana creates the documentation routes.
 app.use(requestAudit);
 app.use(async (c, next) => {
-	if (new URL(c.req.url).search) return errorResponse(400, 'Query parameters are not supported');
 	const path = c.req.path;
-	if (path === admin || path === `${admin}/`) {
+	if (path !== `${admin}/stats` && new URL(c.req.url).search) {
+		return errorResponse(400, 'Query parameters are not supported');
+	}
+	if (path === admin || path === `${admin}/` || adminAssets.has(path)) {
 		c.get('audit').route = 'admin_page';
 	} else if (path.startsWith(`${admin}/`)) {
 		c.get('audit').route = 'admin';
@@ -82,14 +84,21 @@ openapi.registry.registerComponent('securitySchemes', 'adminBearer', {
 
 app.get(admin, adminPage);
 app.get(`${admin}/`, adminPage);
+for (const [path, asset] of adminAssets) {
+	app.get(path, () => new Response(asset.body, {
+		headers: { 'Content-Type': asset.type, 'Cache-Control': 'no-cache' },
+	}));
+}
 openapi.get(`${API_PREFIX}/health`, Health);
 openapi.get(`${API_PREFIX}/releases`, ReleaseCatalog);
 openapi.get(`${API_PREFIX}/downloads/:tag/:file`, DownloadAsset);
 openapi.get(`${admin}/status`, AdminStatus);
 openapi.get(`${admin}/stats`, AdminStats);
+openapi.get(`${admin}/releases`, AdminCatalog);
+openapi.get(`${admin}/sync/history`, AdminSyncHistory);
 openapi.post(`${admin}/sync`, AdminSync);
 
-for (const path of [admin, `${admin}/`, `${admin}/status`, `${admin}/stats`]) {
+for (const path of [admin, `${admin}/`, ...adminAssets.keys(), `${admin}/status`, `${admin}/stats`, `${admin}/releases`, `${admin}/sync/history`]) {
 	app.all(path, () => methodNotAllowed('GET, HEAD'));
 }
 app.all(`${admin}/sync`, () => methodNotAllowed('POST'));

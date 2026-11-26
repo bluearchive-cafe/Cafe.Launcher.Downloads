@@ -1,4 +1,4 @@
-import { OpenAPIRoute } from "chanfana";
+import { contentJson, OpenAPIRoute } from "chanfana";
 import { z } from "zod";
 import { publicErrors } from "../http";
 import { CATALOG_KEY, REPOSITORY, downloadPath, readJson, type MirrorRelease } from "../releases";
@@ -20,6 +20,25 @@ const MirrorReleaseSchema = z.object({
 	files: MirrorFile.array(),
 });
 
+export const catalogResponse = contentJson(z.object({
+	repository: z.string(),
+	releases: MirrorReleaseSchema.array(),
+}));
+
+export async function readCatalog(bucket: R2Bucket) {
+	const releases = (await readJson<MirrorRelease[]>(bucket, CATALOG_KEY)) ?? [];
+	return {
+		repository: REPOSITORY,
+		releases: releases.map((release) => ({
+			...release,
+			files: release.files.map((file) => ({
+				...file,
+				url: downloadPath(release.tag, file.name),
+			})),
+		})),
+	};
+}
+
 export class ReleaseCatalog extends OpenAPIRoute {
 	schema = {
 		tags: ["Releases"],
@@ -30,30 +49,13 @@ export class ReleaseCatalog extends OpenAPIRoute {
 			...publicErrors,
 			"200": {
 				description: "Verified release catalog",
-				content: {
-					"application/json": {
-						schema: z.object({
-							repository: z.string(),
-							releases: MirrorReleaseSchema.array(),
-						}),
-					},
-				},
+				...catalogResponse,
 			},
 		},
 	};
 
 	async handle(c: AppContext) {
 		c.get("audit").route = "catalog";
-		const releases = (await readJson<MirrorRelease[]>(c.env.RELEASES, CATALOG_KEY)) ?? [];
-		return {
-			repository: REPOSITORY,
-			releases: releases.map((release) => ({
-				...release,
-				files: release.files.map((file) => ({
-					...file,
-					url: downloadPath(release.tag, file.name),
-				})),
-			})),
-		};
+		return readCatalog(c.env.RELEASES);
 	}
 }

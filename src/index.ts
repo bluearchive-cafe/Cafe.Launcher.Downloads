@@ -5,6 +5,6 @@ export default {
 	fetch: app.fetch,
 
 	async scheduled(_controller, env, _ctx) {
-		await synchronize(env);
+		await synchronize(env, 'scheduled');
 	},
 } satisfies ExportedHandler<Env>;

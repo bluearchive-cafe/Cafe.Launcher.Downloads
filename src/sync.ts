@@ -19,8 +19,37 @@ export interface SyncResult {
 const LOCK = '_state/sync-lock';
 const BATCH_MS = 7 * 60_000;
 const LEASE_MS = 9 * 60_000;
+const HISTORY_LIMIT = 20;
 
-export async function synchronize(env: Env): Promise<SyncResult> {
+type SyncTrigger = 'manual' | 'scheduled' | 'unknown';
+type SyncRun = SyncResult & { trigger: SyncTrigger };
+type StoredSync = SyncResult & { runs?: SyncRun[] };
+
+function restoreRuns(stored: StoredSync | null): SyncRun[] {
+  if (!stored) return [];
+  const { runs, ...latest } = stored;
+  return runs ?? [{ ...latest, trigger: 'unknown' }];
+}
+
+export async function readSyncStatus(bucket: R2Bucket): Promise<SyncResult | { state: 'not_started' }> {
+  const stored = await readJson<StoredSync>(bucket, STATUS_KEY);
+  if (!stored) return { state: 'not_started' };
+  const { runs: _runs, ...latest } = stored;
+  return latest;
+}
+
+export async function readSyncHistory(bucket: R2Bucket) {
+  const [stored, lock] = await Promise.all([
+    readJson<StoredSync>(bucket, STATUS_KEY), bucket.head(LOCK),
+  ]);
+  return {
+    active: Number(lock?.customMetadata?.expires ?? 0) > Date.now(),
+    runs: restoreRuns(stored),
+    limit: HISTORY_LIMIT,
+  };
+}
+
+export async function synchronize(env: Env, trigger: SyncTrigger = 'unknown'): Promise<SyncResult> {
   const start = Date.now();
   const deadline = start + BATCH_MS;
   const result: SyncResult = {
@@ -126,7 +155,10 @@ export async function synchronize(env: Env): Promise<SyncResult> {
   } finally {
     result.finishedAt = new Date().toISOString();
     try {
-      await env.RELEASES.put(STATUS_KEY, JSON.stringify(result), { httpMetadata: { contentType: 'application/json' } });
+      // Store status and history together while holding the same sync lease.
+      const previous = await readJson<StoredSync>(env.RELEASES, STATUS_KEY);
+      const runs = [{ ...result, trigger }, ...restoreRuns(previous)].slice(0, HISTORY_LIMIT);
+      await env.RELEASES.put(STATUS_KEY, JSON.stringify({ ...result, runs }), { httpMetadata: { contentType: 'application/json' } });
     } finally {
       await env.RELEASES.put(LOCK, 'idle', { onlyIf: { etagMatches: lock.etag }, customMetadata: { expires: '0' } });
       console.log({ event: 'sync_complete', ...result });

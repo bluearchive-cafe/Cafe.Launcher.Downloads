@@ -358,11 +358,14 @@ describe('download gateway', () => {
     expect(page.response.status).toBe(200);
     expect(page.response.headers.get('Content-Type')).toContain('text/html');
     expect(page.response.headers.get('Content-Security-Policy')).toContain("connect-src 'self'");
+    expect(page.response.headers.get('Content-Security-Policy')).toContain("script-src 'self'");
     expect(page.text).toContain('Cafe Launcher 下载镜像');
     expect((await call('/admin/')).response.status).toBe(200);
     expect((await call('/admin', { method: 'POST' })).response.status).toBe(405);
     expect((await call('/admin/status')).response.status).toBe(401);
     expect((await call('/admin/stats')).response.status).toBe(401);
+    expect((await call('/v1/admin/assets/console.js')).response.headers.get('Content-Type')).toContain('text/javascript');
+    expect((await call('/v1/admin/assets/console.css')).response.headers.get('Content-Type')).toContain('text/css');
   });
 
   it('rejects non-ASCII credentials with matching character length without throwing', async () => {
@@ -465,6 +468,9 @@ describe('OpenAPI documentation', () => {
     expect(document.components.securitySchemes.adminBearer.scheme).toBe('bearer');
     expect(document.paths['/v1/admin/sync'].post.security).toEqual([{ adminBearer: [] }]);
     expect(document.paths['/v1/admin/sync'].post.responses['409'].content['application/json'].schema.properties.locked.type).toBe('boolean');
+    expect(document.paths['/v1/admin/stats'].get.parameters.map((parameter: { name: string }) => parameter.name)).toEqual(['days', 'tag', 'file']);
+    expect(document.paths['/v1/admin/releases'].get.security).toEqual([{ adminBearer: [] }]);
+    expect(document.paths['/v1/admin/sync/history'].get.security).toEqual([{ adminBearer: [] }]);
     expect(document.paths['/v1/downloads/{tag}/{file}'].get.responses['412']).toBeDefined();
     expect(document.paths['/releases']).toBeUndefined();
   });
@@ -472,5 +478,89 @@ describe('OpenAPI documentation', () => {
   it('applies the query policy to the documentation routes', async () => {
     expect((await call('/docs')).response.status).toBe(200);
     expect((await call('/openapi.json?unused=1')).response.status).toBe(400);
+  });
+});
+
+describe('extended administration', () => {
+  const headers = { Authorization: 'Bearer test-administrator-token' };
+
+  it('filters all statistics on the same UTC interval and fills days without requests', async () => {
+    const today = new Date().toISOString().slice(0, 10);
+    const insert = env.STATS.prepare(`INSERT INTO traffic_daily
+      (day, route, tag, file, method, source, status, requests, response_bytes)
+      VALUES (?, 'download', ?, ?, 'GET', 'r2', ?, ?, ?)`);
+    await env.STATS.batch([
+      insert.bind(today, tag, setup, 200, 3, 30),
+      insert.bind(today, tag, setup, 206, 2, 8),
+      insert.bind(today, tag, zip, 200, 7, 70),
+      insert.bind(today, 'v2.0.0', setup, 200, 6, 60),
+      insert.bind('2000-01-01', tag, setup, 200, 4, 40),
+    ]);
+    const stats = await call(`/admin/stats?days=7&tag=${tag}&file=SETUP`, { headers });
+    expect(stats.response.status).toBe(200);
+    const data = JSON.parse(stats.text);
+    expect(data.period).toMatchObject({ days: 7, through: today });
+    expect(data.summary).toEqual({ requests: 5, declaredResponseBytes: 38, rejectedOrFailedRequests: 0 });
+    expect(data.downloads).toBe(3);
+    expect(data.daily).toHaveLength(7);
+    expect(data.daily[0]).toMatchObject({ requests: 0, downloads: 0 });
+    expect(data.daily.at(-1)).toMatchObject({ day: today, requests: 5, downloads: 3 });
+    expect(data.rows).toHaveLength(2);
+    expect(data.fileDownloads.files).toEqual([{ tag, file: setup, downloads: 3, declaredResponseBytes: 30 }]);
+  });
+
+  it.each(['days=91', 'days=0', 'days=1e1', 'days=7&days=30', 'file=', 'tag=main', 'token=secret'])('rejects invalid statistics filters %s', async query => {
+    expect((await call(`/v1/admin/stats?${query}`, { headers })).response.status).toBe(400);
+  });
+
+  it('requires admin credentials even when downloads use a different token', async () => {
+    await seed();
+    const options = { DOWNLOAD_TOKEN: 'restricted' };
+    expect((await call('/v1/releases', {}, options)).response.status).toBe(401);
+    expect((await call('/v1/admin/releases', {}, options)).response.status).toBe(401);
+    expect((await call('/v1/admin/sync/history', {}, options)).response.status).toBe(401);
+    const result = await call('/v1/admin/releases', { headers }, options);
+    expect(result.response.status).toBe(200);
+    expect(JSON.parse(result.text).releases[0].files[0].url).toBe(downloadPath(tag, setup));
+    expect((await call('/v1/admin/releases?days=7', { headers }, options)).response.status).toBe(400);
+  });
+
+  it('retains the legacy sync status in history and distinguishes scheduled and manual attempts', async () => {
+    const previous = {
+      startedAt: '2026-11-08T10:00:00Z', finishedAt: '2026-11-08T10:01:00Z', uploaded: 0, uploadedBytes: 0,
+      ready: [], pending: [], errors: [], locked: false, metadataSource: '',
+    };
+    await env.RELEASES.put(STATUS_KEY, JSON.stringify(previous));
+    await fixture();
+    const ctx = createExecutionContext();
+    await worker.scheduled(createScheduledController({ cron: '*/10 * * * *' }), bindings(), ctx);
+    await waitOnExecutionContext(ctx);
+    const manual = JSON.parse((await call('/v1/admin/sync', { method: 'POST', headers })).text);
+    const history = JSON.parse((await call('/v1/admin/sync/history', { headers })).text);
+    expect(history).toMatchObject({ active: false, limit: 20 });
+    expect(history.runs).toEqual([
+      { ...manual, trigger: 'manual' }, expect.objectContaining({ trigger: 'scheduled', pending: [tag] }),
+      { ...previous, trigger: 'unknown' },
+    ]);
+    expect(JSON.parse((await call('/v1/admin/status', { headers })).text)).toEqual(manual);
+
+    await env.RELEASES.put('_state/sync-lock', 'other', { customMetadata: { expires: String(Date.now() + 60_000) } });
+    expect((await call('/v1/admin/sync', { method: 'POST', headers })).response.status).toBe(409);
+    expect(JSON.parse((await call('/v1/admin/sync/history', { headers })).text)).toEqual({ ...history, active: true });
+  });
+
+  it('keeps a failed manual batch and evicts history beyond the retention limit', async () => {
+    const priorRuns = Array.from({ length: 20 }, (_, index) => ({
+      startedAt: '2026-11-08T10:00:00Z', finishedAt: '2026-11-08T10:01:00Z', uploaded: index, uploadedBytes: 0,
+      ready: [], pending: [], errors: [], locked: false, metadataSource: 'github', trigger: 'scheduled',
+    }));
+    await env.RELEASES.put(STATUS_KEY, JSON.stringify({ ...priorRuns[0], runs: priorRuns }));
+    const { network } = await fixture();
+    network.mockResolvedValueOnce(new Response('unavailable', { status: 503 }))
+      .mockResolvedValueOnce(new Response('unavailable', { status: 503 }));
+    const failed = await call('/v1/admin/sync', { method: 'POST', headers });
+    expect(failed.response.status).toBe(502);
+    const history = JSON.parse((await call('/v1/admin/sync/history', { headers })).text);
+    expect(history.runs).toEqual([{ ...JSON.parse(failed.text), trigger: 'manual' }, ...priorRuns.slice(0, 19)]);
   });
 });
