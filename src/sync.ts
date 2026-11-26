@@ -1,20 +1,9 @@
+import type { SyncResult } from './contracts';
 import {
   CATALOG_KEY, IMMUTABLE, MAX_MANIFEST_BYTES, REPOSITORY, STATUS_KEY,
   digestOf, fetchAsset, objectKey, parseManifest, readJson, releaseKey, validTag, validateAssets,
   type GitHubAsset, type GitHubRelease, type MirrorFile, type MirrorRelease,
 } from './releases';
-
-export interface SyncResult {
-  startedAt: string;
-  finishedAt: string;
-  uploaded: number;
-  uploadedBytes: number;
-  ready: string[];
-  pending: string[];
-  errors: { tag: string; message: string }[];
-  locked: boolean;
-  metadataSource: string;
-}
 
 const LOCK = '_state/sync-lock';
 const BATCH_MS = 7 * 60_000;

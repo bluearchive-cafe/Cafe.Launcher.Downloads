@@ -1,10 +1,10 @@
 import { fromHono } from 'chanfana';
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
-import { errorResponse, methodNotAllowed } from './http';
+import { adminError, adminMethodNotAllowed, errorResponse, isAdminApiPath, methodNotAllowed } from './http';
 import { adminAccess, publicAccess, requestAudit } from './middleware';
 import { API_PREFIX, validName, validTag } from './releases';
-import { AdminCatalog, AdminStats, AdminStatus, AdminSync, AdminSyncHistory, adminAssets, adminPage } from './routes/admin';
+import { AdminCatalog, AdminStats, AdminStatsExport, AdminStatus, AdminSync, AdminSyncHistory, adminAssets, adminPage } from './routes/admin';
 import { DownloadAsset } from './routes/download';
 import { Health } from './routes/health';
 import { ReleaseCatalog } from './routes/releases';
@@ -43,8 +43,10 @@ app.use(downloadRoute, async (c, next) => {
 });
 app.use(async (c, next) => {
 	const path = c.req.path;
-	if (path !== `${admin}/stats` && new URL(c.req.url).search) {
-		return errorResponse(400, 'Query parameters are not supported');
+	if (path !== `${admin}/stats` && path !== `${admin}/stats/export` && new URL(c.req.url).search) {
+		return isAdminApiPath(path)
+			? adminError(400, 'invalid_query', 'Query parameters are not supported')
+			: errorResponse(400, 'Query parameters are not supported');
 	}
 	if (path === admin || path === `${admin}/` || adminAssets.has(path)) {
 		c.get('audit').route = 'admin_page';
@@ -63,7 +65,9 @@ app.onError((error, c) => {
 	if (error instanceof HTTPException && error.status < 500) return error.getResponse();
 	const { route, tag, file } = c.get('audit');
 	console.error({ event: 'request_error', route, tag, file });
-	return errorResponse(503, 'Service temporarily unavailable');
+	return isAdminApiPath(c.req.path)
+		? adminError(503, 'unavailable', 'Service temporarily unavailable')
+		: errorResponse(503, 'Service temporarily unavailable');
 });
 
 const openapi = fromHono(app, {
@@ -100,11 +104,12 @@ openapi.get(`${API_PREFIX}/releases`, ReleaseCatalog);
 openapi.get(downloadRoute, DownloadAsset);
 openapi.get(`${admin}/status`, AdminStatus);
 openapi.get(`${admin}/stats`, AdminStats);
+openapi.get(`${admin}/stats/export`, AdminStatsExport);
 openapi.get(`${admin}/releases`, AdminCatalog);
 openapi.get(`${admin}/sync/history`, AdminSyncHistory);
 openapi.post(`${admin}/sync`, AdminSync);
 
-for (const path of [admin, `${admin}/`, ...adminAssets.keys(), `${admin}/status`, `${admin}/stats`, `${admin}/releases`, `${admin}/sync/history`]) {
-	app.all(path, () => methodNotAllowed('GET, HEAD'));
+for (const path of [admin, `${admin}/`, ...adminAssets.keys(), `${admin}/status`, `${admin}/stats`, `${admin}/stats/export`, `${admin}/releases`, `${admin}/sync/history`]) {
+	app.all(path, () => isAdminApiPath(path) ? adminMethodNotAllowed('GET, HEAD') : methodNotAllowed('GET, HEAD'));
 }
-app.all(`${admin}/sync`, () => methodNotAllowed('POST'));
+app.all(`${admin}/sync`, () => adminMethodNotAllowed('POST'));

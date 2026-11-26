@@ -3,9 +3,13 @@ import { z } from "zod";
 import { ADMIN_CLIENT } from "../adminClient";
 import { ADMIN_PAGE } from "../adminPage";
 import { ADMIN_STYLE } from "../adminStyle";
-import { errorResponse, json } from "../http";
-import { API_PREFIX, validTag } from "../releases";
-import { readStatistics } from "../statistics";
+import {
+	adminErrorSchema, statsQuerySchema, statsResponseSchema, syncResultSchema,
+	type StatsOrder, type StatsSort, type StatsTable,
+} from "../contracts";
+import { adminError, json } from "../http";
+import { API_PREFIX } from "../releases";
+import { defaultStatsSort, isStatsSortAllowed, readStatistics } from "../statistics";
 import { readSyncHistory, readSyncStatus, synchronize } from "../sync";
 import type { AppContext } from "../types";
 import { catalogResponse, readCatalog } from "./releases";
@@ -30,58 +34,66 @@ export function adminPage(): Response {
 
 const adminSecurity = [{ adminBearer: [] }];
 const adminErrors = {
-	"400": { description: "Query parameters are not supported" },
-	"401": { description: "Administrator credentials required" },
-	"503": { description: "Service temporarily unavailable" },
+	"400": { description: "Invalid request", ...contentJson(adminErrorSchema) },
+	"401": { description: "Administrator credentials required", ...contentJson(adminErrorSchema) },
+	"503": { description: "Service temporarily unavailable", ...contentJson(adminErrorSchema) },
 };
 
-const syncResult = z.object({
-	startedAt: z.string(),
-	finishedAt: z.string(),
-	uploaded: z.number().int(),
-	uploadedBytes: z.number().int(),
-	ready: z.array(z.string()),
-	pending: z.array(z.string()),
-	errors: z.array(z.object({ tag: z.string(), message: z.string() })),
-	locked: z.boolean(),
-	metadataSource: z.string(),
-});
+interface ParsedStats {
+	days: number;
+	timeZone: string;
+	tag?: string;
+	file?: string;
+	table: StatsTable;
+	limit: number;
+	offset: number;
+	sort: StatsSort;
+	order: StatsOrder;
+}
 
-const counters = z.object({
-	requests: z.number().int(),
-	declaredResponseBytes: z.number().int(),
-	rejectedOrFailedRequests: z.number().int(),
-});
-const downloads = z.object({ downloads: z.number().int() });
-const statsResult = z.object({
-	window: z.string(),
-	period: z.object({ from: z.iso.date(), through: z.iso.date(), days: z.number().int() }),
-	filters: z.object({ tag: z.string().nullable(), file: z.string().nullable() }),
-	byteMetric: z.string(),
-	downloadMetric: z.string(),
-	summary: counters,
-	downloads: z.number().int(),
-	daily: counters.extend({ day: z.iso.date(), ...downloads.shape }).array(),
-	rows: z.object({
-		day: z.iso.date(), route: z.string(), tag: z.string(), file: z.string(), method: z.string(), source: z.string(),
-		status: z.number().int(), requests: z.number().int(), declaredResponseBytes: z.number().int(), handlerMs: z.number().int(),
-	}).array(),
-	rowLimit: z.number().int(),
-	rowsTruncated: z.boolean(),
-	fileDownloads: z.object({
-		files: downloads.extend({ tag: z.string(), file: z.string(), declaredResponseBytes: z.number().int() }).array(),
-		limit: z.number().int(),
-		truncated: z.boolean(),
-	}),
-});
+function parseStatsQuery(c: AppContext): ParsedStats | Response {
+	const query = new URL(c.req.url).searchParams;
+	const values = Object.fromEntries(query);
+	const parsed = statsQuerySchema.safeParse(values);
+	if (!parsed.success || Object.keys(values).length !== query.size) {
+		const field = parsed.success ? "query" : parsed.error.issues[0]?.path.join(".");
+		return adminError(400, "invalid_query", "Invalid statistics filter", {}, field ? { field } : undefined);
+	}
+	const table = parsed.data.table ?? "files";
+	const sort = parsed.data.sort ?? defaultStatsSort(table);
+	if (!isStatsSortAllowed(table, sort)) {
+		return adminError(400, "invalid_query", "Invalid sort field", {}, { field: "sort" });
+	}
+	return {
+		days: Number(parsed.data.days ?? "30"),
+		timeZone: parsed.data.tz ?? "UTC",
+		tag: parsed.data.tag,
+		file: parsed.data.file,
+		table,
+		limit: Number(parsed.data.limit ?? "20"),
+		offset: Number(parsed.data.offset ?? "0"),
+		sort,
+		order: parsed.data.order ?? "desc",
+	};
+}
 
-const statsQuery = z.strictObject({
-	days: z.string().regex(/^(?:[1-9]|[1-8][0-9]|90)$/).optional()
-		.describe("Number of UTC calendar days including today (1–90, defaults to 30)"),
-	tag: z.string().max(100).refine(validTag).optional().describe("Exact release tag"),
-	file: z.string().trim().min(1).max(200).regex(/^[\x20-\x7e]+$/).optional()
-		.describe("Case-insensitive substring of the asset name"),
-});
+function csvCell(value: string | number): string {
+	let text = String(value);
+	if (/^[=+\-@]/.test(text)) text = `'${text}`;
+	if (/[",\r\n]/.test(text)) text = `"${text.replace(/"/g, '""')}"`;
+	return text;
+}
+
+function csvResponse(rows: (string | number)[][], filename: string): Response {
+	const body = `\uFEFF${rows.map((row) => row.map(csvCell).join(",")).join("\r\n")}\r\n`;
+	return new Response(body, {
+		headers: {
+			"Content-Type": "text/csv; charset=utf-8",
+			"Content-Disposition": `attachment; filename="${filename}"`,
+			"Cache-Control": "no-store",
+		},
+	});
+}
 
 export class AdminStatus extends OpenAPIRoute {
 	schema = {
@@ -91,7 +103,7 @@ export class AdminStatus extends OpenAPIRoute {
 		responses: {
 			"200": {
 				description: "Last sync state, or not_started",
-				...contentJson(z.union([syncResult, z.object({ state: z.literal("not_started") })])),
+				...contentJson(z.union([syncResultSchema, z.object({ state: z.literal("not_started") })])),
 			},
 			...adminErrors,
 		},
@@ -107,26 +119,68 @@ export class AdminStats extends OpenAPIRoute {
 		tags: ["Administration"],
 		security: adminSecurity,
 		summary: "Read download traffic and per-file statistics",
-		request: { query: statsQuery },
+		description: "Daily series, summary and one paginated table, aggregated by local calendar days in the requested IANA time zone.",
+		request: { query: statsQuerySchema },
 		responses: {
 			"200": {
-				description: "Aggregated traffic, daily totals and capped detail tables for the selected UTC period",
-				...contentJson(statsResult),
+				description: "Aggregated traffic, daily totals and one paginated detail table for the selected local period",
+				...contentJson(statsResponseSchema),
 			},
 			...adminErrors,
-			"400": { description: "Invalid, repeated, or unsupported statistics filter" },
+			"400": { description: "Invalid, repeated, or unsupported statistics filter", ...contentJson(adminErrorSchema) },
 		},
 	};
 
 	async handle(c: AppContext) {
-		const query = new URL(c.req.url).searchParams;
-		const values = Object.fromEntries(query);
-		const parsed = statsQuery.safeParse(values);
-		if (!parsed.success || Object.keys(values).length !== query.size) {
-			return errorResponse(400, "Invalid statistics filter");
+		const parsed = parseStatsQuery(c);
+		if (parsed instanceof Response) return parsed;
+		return json(await readStatistics(c.env.STATS, parsed));
+	}
+}
+
+export class AdminStatsExport extends OpenAPIRoute {
+	schema = {
+		tags: ["Administration"],
+		security: adminSecurity,
+		summary: "Export filtered statistics as CSV",
+		description: "Uses the same filters, time zone and sort as /stats; exports up to 10,000 rows without pagination.",
+		request: { query: statsQuerySchema },
+		responses: {
+			...adminErrors,
+			"200": {
+				description: "CSV export of every row matching the filter",
+				content: { "text/csv": { schema: z.string() } },
+			},
+			"400": {
+				description: "Invalid filter, or more than 10,000 matching rows",
+				...contentJson(adminErrorSchema),
+			},
+		},
+	};
+
+	async handle(c: AppContext) {
+		const parsed = parseStatsQuery(c);
+		if (parsed instanceof Response) return parsed;
+		const result = await readStatistics(c.env.STATS, { ...parsed, limit: 10_001, offset: 0 });
+		if (result.rows.total > 10_000) {
+			return adminError(400, "export_too_large", "Export exceeds 10,000 rows", {}, { total: result.rows.total });
 		}
-		const { days = "30", ...filters } = parsed.data;
-		return json(await readStatistics(c.env.STATS, { days: Number(days), ...filters }));
+		const filename = `stats-${result.table}-${result.period.from}-${result.period.through}.csv`;
+		if (result.table === "files") {
+			return csvResponse([
+				["tag", "file", "downloads", "declaredResponseBytes"],
+				...result.rows.items.map((item) => [
+					item.tag, item.file, item.downloads, item.declaredResponseBytes,
+				]),
+			], filename);
+		}
+		return csvResponse([
+			["day", "route", "tag", "file", "method", "source", "status", "requests", "declaredResponseBytes", "handlerMs"],
+			...result.rows.items.map((item) => [
+				item.day, item.route, item.tag, item.file, item.method, item.source,
+				item.status, item.requests, item.declaredResponseBytes, item.handlerMs,
+			]),
+		], filename);
 	}
 }
 
@@ -154,7 +208,7 @@ export class AdminSyncHistory extends OpenAPIRoute {
 				description: "Most recent completed batches first, with the active lease state",
 				...contentJson(z.object({
 					active: z.boolean(), limit: z.number().int(),
-					runs: syncResult.extend({ trigger: z.enum(["manual", "scheduled", "unknown"]) }).array(),
+					runs: syncResultSchema.extend({ trigger: z.enum(["manual", "scheduled", "unknown"]) }).array(),
 				})),
 			},
 		},
@@ -173,9 +227,9 @@ export class AdminSync extends OpenAPIRoute {
 		description:
 			"Keeps the HTTP request connected until the bounded batch finishes. Large releases may need several batches.",
 		responses: {
-			"200": { description: "Batch finished", ...contentJson(syncResult) },
-			"409": { description: "Another synchronization holds the lease", ...contentJson(syncResult) },
-			"502": { description: "One or more release errors were reported", ...contentJson(syncResult) },
+			"200": { description: "Batch finished", ...contentJson(syncResultSchema) },
+			"409": { description: "Another synchronization holds the lease", ...contentJson(syncResultSchema) },
+			"502": { description: "One or more release errors were reported", ...contentJson(syncResultSchema) },
 			...adminErrors,
 		},
 	};

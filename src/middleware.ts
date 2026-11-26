@@ -1,5 +1,5 @@
 import { createMiddleware } from 'hono/factory';
-import { authorized, errorResponse, methodNotAllowed } from './http';
+import { adminError, authorized, errorResponse, isAdminApiPath, methodNotAllowed } from './http';
 import { recordRequest } from './statistics';
 import type { AppContext, AppEnv, Audit } from './types';
 
@@ -27,7 +27,9 @@ export const requestAudit = createMiddleware<AppEnv>(async (c, next) => {
 
 export function adminAccess(c: AppContext): Response | undefined {
 	if (!authorized(c.req.raw, c.env.ADMIN_TOKEN)) {
-		return errorResponse(401, 'Administrator credentials required', { 'WWW-Authenticate': 'Bearer realm="admin"' });
+		return adminError(401, 'unauthorized', 'Administrator credentials required', {
+			'WWW-Authenticate': 'Bearer realm="admin"',
+		});
 	}
 }
 

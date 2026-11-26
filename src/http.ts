@@ -24,6 +24,30 @@ export function methodNotAllowed(allow: string): Response {
 	return errorResponse(405, 'Method not allowed', { Allow: allow });
 }
 
+export function adminError(
+	status: number,
+	code: string,
+	message: string,
+	extra: Record<string, string> = {},
+	details?: unknown,
+): Response {
+	return Response.json(
+		{ error: { code, message, ...(details === undefined ? {} : { details }) } },
+		{ status, headers: { "Cache-Control": "no-store", ...extra } },
+	);
+}
+
+export function adminMethodNotAllowed(allow: string): Response {
+	return adminError(405, 'method_not_allowed', 'Method not allowed', { Allow: allow });
+}
+
+/** True for JSON administration routes, excluding the page and its static assets. */
+export function isAdminApiPath(path: string): boolean {
+	const normalized = path.startsWith('/v1/') ? path.slice(3) : path;
+	if (normalized === '/admin' || normalized === '/admin/' || normalized.startsWith('/admin/assets/')) return false;
+	return normalized.startsWith('/admin/');
+}
+
 export function authorized(request: Request, secret?: string): boolean {
 	if (!secret) return false;
 	const supplied = request.headers.get("Authorization") ?? "";
