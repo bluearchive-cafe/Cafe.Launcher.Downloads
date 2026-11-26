@@ -64,7 +64,10 @@ app.use(async (c, next) => {
 app.onError((error, c) => {
 	if (error instanceof HTTPException && error.status < 500) return error.getResponse();
 	const { route, tag, file } = c.get('audit');
-	console.error({ event: 'request_error', route, tag, file });
+	const detail = error instanceof Error
+		? { name: error.name, message: error.message, stack: error.stack }
+		: { message: String(error) };
+	console.error({ event: 'request_error', route, tag, file, error: detail });
 	return isAdminApiPath(c.req.path)
 		? adminError(503, 'unavailable', 'Service temporarily unavailable')
 		: errorResponse(503, 'Service temporarily unavailable');
