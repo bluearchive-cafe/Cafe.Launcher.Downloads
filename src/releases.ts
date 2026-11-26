@@ -57,16 +57,6 @@ export function downloadPath(tag: string, name: string): string {
   return `${API_PREFIX}/downloads/${encodeURIComponent(tag)}/${encodeURIComponent(name)}`;
 }
 
-export function parseDownloadPath(path: string): { tag: string; name: string } | null {
-  const match = new RegExp(`^(?:${API_PREFIX})?/downloads/([^/]+)/([^/]+)$`).exec(path);
-  if (!match) return null;
-  try {
-    const tag = decodeURIComponent(match[1]);
-    const name = decodeURIComponent(match[2]);
-    return validTag(tag) && validName(tag, name) ? { tag, name } : null;
-  } catch { return null; }
-}
-
 export function digestOf(asset: GitHubAsset): string | null {
   return /^sha256:[a-f0-9]{64}$/i.test(asset.digest ?? '') ? asset.digest!.slice(7).toLowerCase() : null;
 }

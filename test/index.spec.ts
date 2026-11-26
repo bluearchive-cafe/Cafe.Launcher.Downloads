@@ -1,10 +1,11 @@
 import { env } from 'cloudflare:workers';
 import { createExecutionContext, waitOnExecutionContext, reset, createScheduledController } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import worker, { parseRange } from '../src/index';
+import worker from '../src/index';
+import { parseRange } from '../src/http';
 import schema from '../migrations/0001_init.sql?raw';
 import { synchronize } from '../src/sync';
-import { CATALOG_KEY, REPOSITORY, downloadPath, objectKey, parseDownloadPath, parseManifest, readJson, releaseKey, type GitHubRelease, type MirrorRelease } from '../src/releases';
+import { CATALOG_KEY, REPOSITORY, STATUS_KEY, downloadPath, objectKey, parseManifest, readJson, releaseKey, type GitHubRelease, type MirrorRelease } from '../src/releases';
 
 const tag = 'v1.2.3';
 const setup = `Cafe.Launcher_${tag}_setup.exe`;
@@ -169,6 +170,37 @@ describe('release synchronization', () => {
     expect((await synchronize(bindings())).locked).toBe(false);
   });
 
+  it('releases the lease even if the sync status cannot be written', async () => {
+    await fixture();
+    const { RELEASES } = env;
+    const failingBucket: R2Bucket = {
+      head: RELEASES.head.bind(RELEASES), get: RELEASES.get.bind(RELEASES),
+      delete: RELEASES.delete.bind(RELEASES), list: RELEASES.list.bind(RELEASES),
+      createMultipartUpload: RELEASES.createMultipartUpload.bind(RELEASES),
+      resumeMultipartUpload: RELEASES.resumeMultipartUpload.bind(RELEASES),
+      put: ((key, value, options) => {
+        if (key === STATUS_KEY) return Promise.reject(new Error('Status storage unavailable'));
+        return RELEASES.put(key, value, options);
+      }) as R2Bucket['put'],
+    };
+    await expect(synchronize(bindings({ RELEASES: failingBucket }))).rejects.toThrow('Status storage unavailable');
+    expect((await synchronize(bindings())).ready).toEqual([tag]);
+  });
+
+  it('reports releases deferred by the batch deadline', async () => {
+    const { release, network } = await fixture();
+    const start = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    network.mockImplementationOnce(async () => {
+      clock.mockReturnValue(start + 7 * 60_000 + 1);
+      return Response.json([release]);
+    });
+    const result = await synchronize(bindings());
+    expect(result.pending).toEqual([tag]);
+    expect(result.errors).toEqual([]);
+    expect(network).toHaveBeenCalledTimes(1);
+  });
+
   it('rejects an unexpected GitHub API redirect without forwarding credentials', async () => {
     const { network } = await fixture();
     network.mockResolvedValueOnce(new Response(null, { status: 302, headers: { Location: 'https://evil.example/' } }))
@@ -235,6 +267,17 @@ describe('download gateway', () => {
     expect(text).toHaveLength(10);
   });
 
+  it('honors an If-Range date only when it matches Last-Modified', async () => {
+    const release = await seed();
+    const date = new Date(release.mirroredAt);
+    const path = downloadPath(tag, setup);
+    const matching = await call(path, { headers: { Range: 'bytes=0-2', 'If-Range': date.toUTCString() } });
+    expect(matching.response.status).toBe(206);
+    const later = new Date(date.getTime() + 60_000);
+    const different = await call(path, { headers: { Range: 'bytes=0-2', 'If-Range': later.toUTCString() } });
+    expect(different.response.status).toBe(200);
+  });
+
   it('returns metadata without a body or download bytes for HEAD', async () => {
     await seed();
     const { response, bytes } = await call(downloadPath(tag, setup), { method: 'HEAD' });
@@ -264,6 +307,7 @@ describe('download gateway', () => {
     const allowed = await call(downloadPath(tag, setup), { headers: { Authorization: 'Bearer restricted' } }, { DOWNLOAD_TOKEN: 'restricted' });
     expect(allowed.text).toBe('0123456789');
     expect(allowed.response.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(allowed.response.headers.get('X-Mirror-Source')).toBe('r2');
   });
 
   it('limits cache hits as well as misses', async () => {
@@ -274,6 +318,17 @@ describe('download gateway', () => {
     expect(blocked.response.headers.get('Retry-After')).toBe('60');
   });
 
+  it('audits binding failures and responds with a sanitized 503', async () => {
+    const log = vi.spyOn(console, 'log');
+    const { response, text } = await call('/v1/health', {}, {
+      DOWNLOAD_LIMITER: { limit: async () => { throw new Error('binding details'); } },
+    });
+    expect(response.status).toBe(503);
+    expect(response.headers.get('X-Content-Type-Options')).toBe('nosniff');
+    expect(text).toBe('Service temporarily unavailable');
+    expect(log).toHaveBeenCalledWith(expect.objectContaining({ event: 'download_request', status: 503 }));
+  });
+
   it('rejects write methods and token-in-query access', async () => {
     expect((await call(downloadPath(tag, setup), { method: 'PUT' })).response.status).toBe(405);
     expect((await call('/releases?token=secret')).response.status).toBe(400);
@@ -281,9 +336,21 @@ describe('download gateway', () => {
 
   it('protects manual sync and sync status', async () => {
     const network = vi.spyOn(globalThis, 'fetch');
-    expect((await call('/admin/sync', { method: 'POST' })).response.status).toBe(401);
+    const { response } = await call('/admin/sync', { method: 'POST' });
+    expect(response.status).toBe(401);
+    expect(response.headers.get('WWW-Authenticate')).toBe('Bearer realm="admin"');
     expect(network).not.toHaveBeenCalled();
     expect((await call('/admin/status', { headers: { Authorization: 'Bearer test-administrator-token' } })).response.status).toBe(200);
+  });
+
+  it('returns the permitted methods for authenticated requests to admin endpoints', async () => {
+    const headers = { Authorization: 'Bearer test-administrator-token' };
+    const sync = await call('/admin/sync', { headers });
+    expect(sync.response.status).toBe(405);
+    expect(sync.response.headers.get('Allow')).toBe('POST');
+    const status = await call('/v1/admin/status', { method: 'POST', headers });
+    expect(status.response.status).toBe(405);
+    expect(status.response.headers.get('Allow')).toBe('GET, HEAD');
   });
 
   it('serves the management page without credentials while JSON admin routes stay protected', async () => {
@@ -369,11 +436,14 @@ describe('download gateway', () => {
 });
 
 describe('input boundaries', () => {
-  it('accepts the version prefix in download paths', () => {
-    expect(parseDownloadPath(`/v1/downloads/${tag}/${setup}`)).toEqual({ tag, name: setup });
+  it('decodes download parameters once and supports versioned and legacy paths', async () => {
+    await seed();
+    const path = `/downloads/${tag}/%43${setup.slice(1)}`;
+    expect((await call(`/v1${path}`)).text).toBe('0123456789');
+    expect((await call(path)).text).toBe('0123456789');
   });
-  it.each(['/downloads/v1.2.3/%2e%2e%2fsecret', '/downloads/v1.2.3/%ZZ', '/downloads/main/SHA256SUMS', '/downloads/v1.2.3/Cafe.Launcher_v9.9.9_setup.exe', '/v1/downloads/v1.2.3/%2e%2e%2fsecret'])('rejects invalid paths %s', path => {
-    expect(parseDownloadPath(path)).toBeNull();
+  it.each(['/downloads/v1.2.3/%2e%2e%2fsecret', '/downloads/v1.2.3/%ZZ', '/downloads/main/SHA256SUMS', '/downloads/v1.2.3/Cafe.Launcher_v9.9.9_setup.exe', '/v1/downloads/v1.2.3/%2e%2e%2fsecret'])('rejects invalid paths %s', async path => {
+    expect((await call(path)).response.status).toBe(404);
   });
   it.each(['bytes=-0', 'bytes=10-', 'bytes=4-1', 'bytes=9007199254740992-', 'items=0-1'])('rejects invalid ranges %s', range => {
     expect(parseRange(range, 10)).toBe(false);
@@ -381,5 +451,26 @@ describe('input boundaries', () => {
   it('rejects duplicate checksum entries', () => {
     const line = `${'a'.repeat(64)}  ${setup}\n`;
     expect(() => parseManifest(line + line, tag)).toThrow('duplicate');
+  });
+});
+
+describe('OpenAPI documentation', () => {
+  it('publishes canonical routes and distinct bearer schemes', async () => {
+    const { response, text } = await call('/openapi.json', {}, { DOWNLOAD_TOKEN: 'restricted' });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('X-Content-Type-Options')).toBe('nosniff');
+    const document = JSON.parse(text);
+    expect(document.openapi).toBe('3.1.0');
+    expect(document.security).toEqual([{}, { downloadBearer: [] }]);
+    expect(document.components.securitySchemes.adminBearer.scheme).toBe('bearer');
+    expect(document.paths['/v1/admin/sync'].post.security).toEqual([{ adminBearer: [] }]);
+    expect(document.paths['/v1/admin/sync'].post.responses['409'].content['application/json'].schema.properties.locked.type).toBe('boolean');
+    expect(document.paths['/v1/downloads/{tag}/{file}'].get.responses['412']).toBeDefined();
+    expect(document.paths['/releases']).toBeUndefined();
+  });
+
+  it('applies the query policy to the documentation routes', async () => {
+    expect((await call('/docs')).response.status).toBe(200);
+    expect((await call('/openapi.json?unused=1')).response.status).toBe(400);
   });
 });

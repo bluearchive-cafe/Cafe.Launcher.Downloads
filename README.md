@@ -2,7 +2,7 @@
 
 Cafe Launcher 的 Cloudflare Worker 下载镜像与 OpenAPI 服务，部署名 `cafe-launcher-downloads`，生产域名 `https://download.cafe-launcher.saibamidori.com`。
 
-Worker 从 GitHub Releases 同步最近若干版本的资产到 R2，只在 `SHA256SUMS` 校验通过后对外提供不可变下载，并用 D1 记录按文件与按日的请求统计。接口由 [chanfana](https://github.com/cloudflare/chanfana) 与 [Hono](https://github.com/honojs/hono) 注册，OpenAPI 3.1 文档位于 `/docs`，原始 schema 位于 `/openapi.json`。
+Worker 从 GitHub Releases 同步最近若干版本的资产到 R2，只在 `SHA256SUMS` 校验通过后对外提供不可变下载，并用 D1 记录按文件与按日的请求统计。Swagger UI 位于 `/docs`，ReDoc 位于 `/redocs`，OpenAPI 3.1 描述位于 `/openapi.json` 和 `/openapi.yaml`。
 
 > 独立的 `Cafe.Launcher.OpenAPI` 仓库已删除。OpenAPI 迁移在本仓库就地完成，Worker 名称与自定义域名保持不变。
 
@@ -28,6 +28,12 @@ Worker 从 GitHub Releases 同步最近若干版本的资产到 R2，只在 `SHA
 - 下载路由按 IP 做近似限流（约每分钟 120 次），多段 Range 不支持；可选的 `DOWNLOAD_TOKEN` 让所有公开路由强制 Bearer 鉴权，管理接口始终使用独立的 `ADMIN_TOKEN`。
 - 请求日志与统计不记录 IP、凭据、查询字符串或用户标识。GitHub 元数据接口失败或被限流时，同步回退到 `https://api.cafe-launcher.saibamidori.com/api/v2/launcher/releases`；资产地址与校验值仍按固定仓库校验。
 
+## 项目结构
+
+- `src/index.ts` 导出 Worker 的 HTTP 和 Cron 入口，两条同步入口共用 `src/sync.ts` 中的批次逻辑。
+- `src/app.ts` 统一注册规范路由、兼容别名、请求策略和错误处理。`src/middleware.ts` 负责鉴权、限流和请求统计。[Hono 中间件指南](https://hono.dev/docs/guides/middleware) · [Cloudflare Scheduled Handler 示例](https://developers.cloudflare.com/workers/runtime-apis/handlers/scheduled/)
+- `src/routes/` 按接口维护 Chanfana 路由与 OpenAPI 定义，文档中分别声明公开接口和管理接口的 Bearer 鉴权。[Chanfana Hono 示例](https://github.com/cloudflare/chanfana/blob/main/docs/getting-started.md)
+
 ## 本地开发
 
 ```powershell
@@ -36,7 +42,7 @@ npm run cf-typegen
 npm run typecheck
 npm test
 npx wrangler deploy --dry-run
-npx wrangler d1 migrations apply cafe-launcher-downloads-stats --remote
+npx wrangler d1 migrations apply cafe-launcher-downloads-stats --local
 npm run dev
 ```
 
@@ -47,6 +53,8 @@ npm run dev
 `ADMIN_TOKEN`、`DOWNLOAD_TOKEN` 与可选的 `GITHUB_TOKEN` 使用 `wrangler secret put` 配置，不写入仓库。部署到 Cloudflare 后，管理脚本 `scripts/Invoke-MirrorSync.ps1` 与 `scripts/Get-MirrorStatistics.ps1` 默认访问 `https://download.cafe-launcher.saibamidori.com`，并从 `.secrets/admin-token` 读取本地令牌副本（已忽略，不要提交）。
 
 `wrangler.jsonc` 中的 custom domain、R2、D1、限流与 Cron 绑定随部署保持绑定。
+
+生产数据库有待应用的迁移时，在部署前运行 `npx wrangler d1 migrations apply cafe-launcher-downloads-stats --remote`。[Cloudflare D1 迁移文档](https://developers.cloudflare.com/d1/reference/migrations/)
 
 ## 源代码
 

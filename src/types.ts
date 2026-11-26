@@ -7,8 +7,5 @@ export interface Audit {
 	source: string;
 }
 
-export type Variables = {
-	audit: Audit;
-};
-
-export type AppContext = Context<{ Bindings: Env; Variables: Variables }>;
+export type AppEnv = { Bindings: Env; Variables: { audit: Audit } };
+export type AppContext = Context<AppEnv>;

@@ -1,5 +1,6 @@
 import { OpenAPIRoute } from "chanfana";
 import { z } from "zod";
+import { publicErrors } from "../http";
 import type { AppContext } from "../types";
 
 export class Health extends OpenAPIRoute {
@@ -9,6 +10,7 @@ export class Health extends OpenAPIRoute {
 		description:
 			"Reports that the Worker is running. It does not indicate that a release has finished mirroring.",
 		responses: {
+			...publicErrors,
 			"200": {
 				description: "The Worker is running",
 				content: {

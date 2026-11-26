@@ -1,5 +1,6 @@
 import { OpenAPIRoute } from "chanfana";
 import { z } from "zod";
+import { publicErrors } from "../http";
 import { CATALOG_KEY, REPOSITORY, downloadPath, readJson, type MirrorRelease } from "../releases";
 import type { AppContext } from "../types";
 
@@ -26,6 +27,7 @@ export class ReleaseCatalog extends OpenAPIRoute {
 		description:
 			"Lists only releases whose assets and checksum manifest finished verification. Download URLs are versioned relative paths.",
 		responses: {
+			...publicErrors,
 			"200": {
 				description: "Verified release catalog",
 				content: {

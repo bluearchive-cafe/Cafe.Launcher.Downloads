@@ -1,13 +1,14 @@
 import { OpenAPIRoute } from "chanfana";
 import { z } from "zod";
-import { conditions, errorResponse, parseRange } from "../http";
+import { conditions, errorResponse, parseRange, publicErrors } from "../http";
 import {
 	IMMUTABLE,
 	downloadPath,
 	objectKey,
-	parseDownloadPath,
 	readJson,
 	releaseKey,
+	validName,
+	validTag,
 	type MirrorRelease,
 } from "../releases";
 import type { AppContext } from "../types";
@@ -25,36 +26,37 @@ export class DownloadAsset extends OpenAPIRoute {
 			}),
 		},
 		responses: {
+			...publicErrors,
 			"200": {
 				description: "Verified asset bytes",
 				content: {
-					"application/octet-stream": {
-						schema: z.string().openapi({ format: "binary" }),
-					},
+					"application/octet-stream": { schema: z.string().openapi({ format: "binary" }) },
+					"text/plain": { schema: z.string() },
 				},
 			},
 			"206": { description: "Partial asset bytes for a single byte range" },
 			"304": { description: "The client's cached copy is still current" },
 			"404": { description: "The release or file is not mirrored yet" },
+			"412": { description: "A request precondition did not match" },
 			"416": { description: "The requested byte range is not supported" },
-			"503": { description: "Mirrored object is temporarily unavailable" },
 		},
 	};
 
 	async handle(c: AppContext) {
 		const request = c.req.raw;
-		const url = new URL(request.url);
-		const path = parseDownloadPath(url.pathname);
-		if (!path) return errorResponse(404, "Not found");
+		const { params: { tag, file: name } } = await this.getValidatedData<typeof this.schema>();
+		if (!validTag(tag) || !validName(tag, name)) return errorResponse(404, "Not found");
 		const audit = c.get("audit");
 		audit.route = "download";
-		const release = await readJson<MirrorRelease>(c.env.RELEASES, releaseKey(path.tag));
-		const file = release?.files.find((file) => file.name === path.name);
+		const release = await readJson<MirrorRelease>(c.env.RELEASES, releaseKey(tag));
+		const file = release?.files.find((file) => file.name === name);
 		if (!release || !file)
 			return errorResponse(404, "Release or file is not mirrored yet");
-		audit.tag = path.tag;
-		audit.file = path.name;
+		audit.tag = tag;
+		audit.file = name;
 		const etag = `"sha256-${file.sha256}"`;
+		const modified = new Date(release.mirroredAt);
+		const lastModified = modified.toUTCString();
 		const headers = new Headers({
 			"Content-Type":
 				file.name === "SHA256SUMS" || file.name === "cafe-launcher.rb"
@@ -65,39 +67,36 @@ export class DownloadAsset extends OpenAPIRoute {
 			"Content-Length": String(file.size),
 			"Accept-Ranges": "bytes",
 			ETag: etag,
-			"Last-Modified": new Date(release.mirroredAt).toUTCString(),
+			"Last-Modified": lastModified,
 		});
-		const precondition = conditions(request, etag, new Date(release.mirroredAt));
+		const precondition = conditions(request, etag, modified);
 		if (precondition) {
 			headers.delete("Content-Length");
 			return new Response(null, { status: precondition, headers });
 		}
 		const rawRange = request.method === "GET" ? request.headers.get("Range") : null;
 		const ifRange = request.headers.get("If-Range");
-		const honorRange =
-			!ifRange ||
-			ifRange === etag ||
-			(!ifRange.includes('"') &&
-				Date.parse(ifRange) >= Date.parse(headers.get("Last-Modified")!));
+		const honorRange = !ifRange || ifRange === etag || (!ifRange.includes('"') && Date.parse(ifRange) === Date.parse(lastModified));
 		const range = rawRange && honorRange ? parseRange(rawRange, file.size) : null;
 		if (range === false)
 			return errorResponse(416, "Requested range is not supported", {
 				"Content-Range": `bytes */${file.size}`,
 			});
 
-		const cacheKey = new Request(
-			`${url.origin}${downloadPath(path.tag, path.name)}?sha256=${file.sha256}`,
-		);
-		const cacheable = request.method === "GET" && !rawRange;
-		if (cacheable) {
-			const cached = await caches.default.match(cacheKey);
+		const cacheKey = request.method === "GET" && !rawRange && !c.env.DOWNLOAD_TOKEN
+			? new Request(new URL(`${downloadPath(tag, name)}?sha256=${file.sha256}`, request.url))
+			: null;
+		if (cacheKey) {
+			const cached = await caches.default.match(cacheKey).catch(() => {
+				console.warn({ event: "cache_read_failed", tag, file: name });
+			});
 			if (cached) {
 				audit.source = "cache";
 				// Authorization and rate limiting have already run, even on cache hits.
 				return new Response(cached.body, { status: 200, headers });
 			}
 		}
-		const key = objectKey(path.tag, path.name);
+		const key = objectKey(tag, name);
 		const downloaded =
 			request.method === "HEAD"
 				? null
@@ -121,11 +120,11 @@ export class DownloadAsset extends OpenAPIRoute {
 		}
 		const body = downloaded?.body ?? null;
 		const response = new Response(body, { status: range ? 206 : 200, headers });
-		if (cacheable && !c.env.DOWNLOAD_TOKEN) {
+		if (cacheKey) {
 			// Cache failures must not fail the client's verified R2 download.
 			c.executionCtx.waitUntil(
 				caches.default.put(cacheKey, response.clone()).catch(() => {
-					console.warn({ event: "cache_write_failed", tag: path.tag, file: path.name });
+					console.warn({ event: "cache_write_failed", tag, file: name });
 				}),
 			);
 		}

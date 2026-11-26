@@ -17,9 +17,12 @@ export interface SyncResult {
 }
 
 const LOCK = '_state/sync-lock';
+const BATCH_MS = 7 * 60_000;
+const LEASE_MS = 9 * 60_000;
 
 export async function synchronize(env: Env): Promise<SyncResult> {
   const start = Date.now();
+  const deadline = start + BATCH_MS;
   const result: SyncResult = {
     startedAt: new Date(start).toISOString(), finishedAt: '', uploaded: 0, uploadedBytes: 0,
     ready: [], pending: [], errors: [], locked: false, metadataSource: '',
@@ -32,7 +35,7 @@ export async function synchronize(env: Env): Promise<SyncResult> {
   }
   const lock = await env.RELEASES.put(LOCK, crypto.randomUUID(), {
     onlyIf: previousLock ? { etagMatches: previousLock.etag } : { etagDoesNotMatch: '*' },
-    customMetadata: { expires: String(start + 9 * 60_000) },
+    customMetadata: { expires: String(start + LEASE_MS) },
   });
   if (!lock) {
     result.locked = true;
@@ -49,8 +52,8 @@ export async function synchronize(env: Env): Promise<SyncResult> {
     const catalog = await readJson<MirrorRelease[]>(env.RELEASES, CATALOG_KEY) ?? [];
 
     for (const release of releases) {
-      if (Date.now() - start > 7 * 60_000) break;
       const tag = release.tag_name;
+      if (Date.now() >= deadline) { result.pending.push(tag); continue; }
       try {
         const assets = validateAssets(release);
         const pinned = await readJson<MirrorRelease>(env.RELEASES, releaseKey(tag));
@@ -67,7 +70,7 @@ export async function synchronize(env: Env): Promise<SyncResult> {
         if (result.uploaded >= limit) { result.pending.push(tag); continue; }
         const manifest = assets.find(asset => asset.name === 'SHA256SUMS')!;
         if (manifest.size > MAX_MANIFEST_BYTES) throw new Error('Checksum manifest is too large');
-        const manifestResponse = await fetchAsset(manifest, AbortSignal.timeout(20_000));
+        const manifestResponse = await fetchAsset(manifest, networkTimeout(deadline, 20_000));
         const manifestBytes = await manifestResponse.arrayBuffer();
         const manifestHash = hex(await crypto.subtle.digest('SHA-256', manifestBytes));
         if (digestOf(manifest) && digestOf(manifest) !== manifestHash) throw new Error('Manifest digest mismatch');
@@ -92,12 +95,12 @@ export async function synchronize(env: Env): Promise<SyncResult> {
             }
             continue;
           }
-          if (file.name !== 'SHA256SUMS' && (result.uploaded >= limit || Date.now() - start > 7 * 60_000)) {
+          if (Date.now() >= deadline || (file.name !== 'SHA256SUMS' && result.uploaded >= limit)) {
             complete = false;
             continue;
           }
           const asset = assets.find(asset => asset.name === file.name)!;
-          await upload(env.RELEASES, tag, asset, file.sha256, asset.name === 'SHA256SUMS' ? manifestBytes : undefined);
+          await upload(env.RELEASES, tag, asset, file.sha256, deadline, asset.name === 'SHA256SUMS' ? manifestBytes : undefined);
           if (file.name !== 'SHA256SUMS') result.uploaded++;
           result.uploadedBytes += file.size;
           console.log({ event: 'sync_asset', tag, file: file.name, bytes: file.size, sha256: file.sha256 });
@@ -122,29 +125,32 @@ export async function synchronize(env: Env): Promise<SyncResult> {
     result.errors.push({ tag: '', message: safeError(error instanceof Error ? error.message : 'Sync failed') });
   } finally {
     result.finishedAt = new Date().toISOString();
-    await env.RELEASES.put(STATUS_KEY, JSON.stringify(result), { httpMetadata: { contentType: 'application/json' } });
-    await env.RELEASES.put(LOCK, 'idle', { onlyIf: { etagMatches: lock.etag }, customMetadata: { expires: '0' } });
-    console.log({ event: 'sync_complete', ...result });
+    try {
+      await env.RELEASES.put(STATUS_KEY, JSON.stringify(result), { httpMetadata: { contentType: 'application/json' } });
+    } finally {
+      await env.RELEASES.put(LOCK, 'idle', { onlyIf: { etagMatches: lock.etag }, customMetadata: { expires: '0' } });
+      console.log({ event: 'sync_complete', ...result });
+    }
   }
   return result;
 }
 
-async function upload(bucket: R2Bucket, tag: string, asset: GitHubAsset, sha256: string, bytes?: ArrayBuffer): Promise<void> {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 120_000);
-  try {
-    const response = bytes ? null : await fetchAsset(asset, controller.signal);
-    const stored = await bucket.put(objectKey(tag, asset.name), bytes ?? response!.body!, {
-      sha256,
-      onlyIf: { etagDoesNotMatch: '*' },
-      httpMetadata: {
-        contentType: asset.name === 'SHA256SUMS' || asset.name === 'cafe-launcher.rb' ? 'text/plain; charset=utf-8' : 'application/octet-stream',
-        contentDisposition: `attachment; filename="${asset.name}"`, cacheControl: IMMUTABLE,
-      },
-      customMetadata: { sha256, assetId: asset.id === undefined ? '' : String(asset.id), tag },
-    });
-    if (!stored || stored.size !== asset.size) throw new Error('Upload conflict or size mismatch');
-  } finally { clearTimeout(timeout); }
+async function upload(bucket: R2Bucket, tag: string, asset: GitHubAsset, sha256: string, deadline: number, bytes?: ArrayBuffer): Promise<void> {
+  const data = bytes ?? (await fetchAsset(asset, networkTimeout(deadline, 120_000))).body!;
+  const stored = await bucket.put(objectKey(tag, asset.name), data, {
+    sha256,
+    onlyIf: { etagDoesNotMatch: '*' },
+    httpMetadata: {
+      contentType: asset.name === 'SHA256SUMS' || asset.name === 'cafe-launcher.rb' ? 'text/plain; charset=utf-8' : 'application/octet-stream',
+      contentDisposition: `attachment; filename="${asset.name}"`, cacheControl: IMMUTABLE,
+    },
+    customMetadata: { sha256, assetId: asset.id === undefined ? '' : String(asset.id), tag },
+  });
+  if (!stored || stored.size !== asset.size) throw new Error('Upload conflict or size mismatch');
+}
+
+function networkTimeout(deadline: number, maxMs: number): AbortSignal {
+  return AbortSignal.timeout(Math.max(0, Math.min(deadline - Date.now(), maxMs)));
 }
 
 function integerSetting(value: string, fallback: number, max: number): number {

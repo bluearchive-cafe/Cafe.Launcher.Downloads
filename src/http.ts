@@ -1,19 +1,12 @@
-import { ADMIN_PAGE } from "./adminPage";
+export const publicErrors = {
+	'400': { description: 'Query parameters are not supported' },
+	'401': { description: 'Download credentials required when DOWNLOAD_TOKEN is configured' },
+	'429': { description: 'Too many requests' },
+	'503': { description: 'Service temporarily unavailable' },
+};
 
 export function json(value: unknown, status = 200): Response {
 	return Response.json(value, { status, headers: { "Cache-Control": "no-store" } });
-}
-
-export function adminPage(): Response {
-	return new Response(ADMIN_PAGE, {
-		headers: {
-			"Content-Type": "text/html; charset=utf-8",
-			"Cache-Control": "no-store",
-			"Content-Security-Policy":
-				"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-			"X-Frame-Options": "DENY",
-		},
-	});
 }
 
 export function errorResponse(
@@ -25,6 +18,10 @@ export function errorResponse(
 		status,
 		headers: { "Cache-Control": "no-store", ...extra },
 	});
+}
+
+export function methodNotAllowed(allow: string): Response {
+	return errorResponse(405, 'Method not allowed', { Allow: allow });
 }
 
 export function authorized(request: Request, secret?: string): boolean {
