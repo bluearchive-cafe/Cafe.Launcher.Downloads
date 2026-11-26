@@ -120,6 +120,43 @@ export const syncResultSchema = z.object({
 });
 export type SyncResult = z.infer<typeof syncResultSchema>;
 
+export const syncTriggerSchema = z.enum(['manual', 'scheduled', 'unknown']);
+export type SyncTrigger = z.infer<typeof syncTriggerSchema>;
+
+export const syncRunSchema = syncResultSchema.extend({ trigger: syncTriggerSchema });
+export type SyncRun = z.infer<typeof syncRunSchema>;
+
+export const syncHistorySchema = z.object({
+	active: z.boolean(),
+	limit: z.number().int(),
+	runs: syncRunSchema.array(),
+});
+export type SyncHistory = z.infer<typeof syncHistorySchema>;
+
+export const catalogFileSchema = z.object({
+	name: z.string(),
+	size: z.number(),
+	sha256: z.string(),
+	assetId: z.number().optional(),
+	url: z.string(),
+});
+export type CatalogFile = z.infer<typeof catalogFileSchema>;
+
+export const catalogReleaseSchema = z.object({
+	tag: z.string(),
+	prerelease: z.boolean(),
+	publishedAt: z.string(),
+	mirroredAt: z.string(),
+	files: catalogFileSchema.array(),
+});
+export type CatalogRelease = z.infer<typeof catalogReleaseSchema>;
+
+export const catalogResponseSchema = z.object({
+	repository: z.string(),
+	releases: catalogReleaseSchema.array(),
+});
+export type CatalogResponse = z.infer<typeof catalogResponseSchema>;
+
 export const adminErrorSchema = z.object({
 	error: z.object({
 		code: z.string(),

@@ -1,29 +1,10 @@
 import { contentJson, OpenAPIRoute } from "chanfana";
-import { z } from "zod";
+import { catalogResponseSchema } from "../contracts";
 import { publicErrors } from "../http";
 import { CATALOG_KEY, REPOSITORY, downloadPath, readJson, type MirrorRelease } from "../releases";
 import type { AppContext } from "../types";
 
-const MirrorFile = z.object({
-	name: z.string(),
-	size: z.number(),
-	sha256: z.string(),
-	assetId: z.number().optional(),
-	url: z.string(),
-});
-
-const MirrorReleaseSchema = z.object({
-	tag: z.string(),
-	prerelease: z.boolean(),
-	publishedAt: z.string(),
-	mirroredAt: z.string(),
-	files: MirrorFile.array(),
-});
-
-export const catalogResponse = contentJson(z.object({
-	repository: z.string(),
-	releases: MirrorReleaseSchema.array(),
-}));
+export const catalogResponse = contentJson(catalogResponseSchema);
 
 export async function readCatalog(bucket: R2Bucket) {
 	const releases = (await readJson<MirrorRelease[]>(bucket, CATALOG_KEY)) ?? [];

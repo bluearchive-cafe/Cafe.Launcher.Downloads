@@ -2,7 +2,7 @@ import { contentJson, OpenAPIRoute } from "chanfana";
 import { z } from "zod";
 import { ADMIN_ASSETS, ADMIN_PAGE } from "../generated/adminAssets";
 import {
-	adminErrorSchema, statsQuerySchema, statsResponseSchema, syncResultSchema,
+	adminErrorSchema, statsQuerySchema, statsResponseSchema, syncHistorySchema, syncResultSchema,
 	type StatsOrder, type StatsSort, type StatsTable,
 } from "../contracts";
 import { adminError, json } from "../http";
@@ -202,10 +202,7 @@ export class AdminSyncHistory extends OpenAPIRoute {
 			...adminErrors,
 			"200": {
 				description: "Most recent completed batches first, with the active lease state",
-				...contentJson(z.object({
-					active: z.boolean(), limit: z.number().int(),
-					runs: syncResultSchema.extend({ trigger: z.enum(["manual", "scheduled", "unknown"]) }).array(),
-				})),
+				...contentJson(syncHistorySchema),
 			},
 		},
 	};
