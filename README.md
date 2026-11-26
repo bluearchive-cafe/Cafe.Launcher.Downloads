@@ -25,7 +25,7 @@ Worker 从 GitHub Releases 同步最近若干版本的资产到 R2，只在 `SHA
 
 ### 管理面板
 
-在 `/v1/admin` 输入 `ADMIN_TOKEN` 后，默认进入总览：汇总镜像健康、今日请求 / 下载 / 流量 / 错误率、14 天趋势、最近同步、最新版本与 Top 5 文件。流量页支持按日期窗口、版本或文件名查询，每日趋势与指标切换、服务端分页与排序、CSV 导出；版本页可搜索、展开并复制下载链接与校验值；同步页可查看最近 20 轮批次并发起一轮同步。统计按浏览器时区展示。令牌存储在当前标签页的 `sessionStorage` 中，退出管理会清除令牌。复制的下载链接仍遵循服务的下载鉴权配置。设计说明见 [`docs/admin-redesign.md`](./docs/admin-redesign.md)。
+在 `/v1/admin` 输入 `ADMIN_TOKEN` 后，默认进入总览：汇总镜像健康、今日请求 / 下载 / 流量 / 错误率、14 天趋势、最近同步、最新版本与 Top 5 文件。流量页支持按日期窗口、版本或文件名查询，每日趋势与指标切换、服务端分页与排序、CSV 导出；版本页可搜索、展开并复制下载链接与校验值；同步页可查看最近 20 轮批次并发起一轮同步。统计按浏览器时区展示，并排除管理面板自身的页面与 API 流量。令牌存储在当前标签页的 `sessionStorage` 中，退出管理会清除令牌。复制的下载链接仍遵循服务的下载鉴权配置。设计说明见 [`docs/admin-redesign.md`](./docs/admin-redesign.md)。
 
 `GET /v1/admin/stats` 支持以下可选参数：
 
@@ -50,7 +50,7 @@ Worker 从 GitHub Releases 同步最近若干版本的资产到 R2，只在 `SHA
 - Cron 每 10 分钟同步一次：读取源仓库最近 `SYNC_RELEASE_COUNT` 个 release（默认 3），每轮最多复制 `SYNC_ASSET_LIMIT` 个资产（默认 2），单轮有时间上限。
 - 资产先对照 release 的 `SHA256SUMS` 校验，清单与资产集合不一致时整版跳过；已发布的 tag 保持不可变，资产变化或大小不符需要人工处理。
 - 下载路由按 IP 做近似限流（约每分钟 120 次），多段 Range 不支持；可选的 `DOWNLOAD_TOKEN` 让所有公开路由强制 Bearer 鉴权，管理接口始终使用独立的 `ADMIN_TOKEN`。
-- 请求日志与统计不记录 IP、凭据、查询字符串或用户标识。GitHub 元数据接口失败或被限流时，同步回退到 `https://api.cafe-launcher.saibamidori.com/api/v2/launcher/releases`；资产地址与校验值仍按固定仓库校验。
+- 请求日志与统计不记录 IP、凭据、查询字符串或用户标识；管理面板页面与 API 流量不写入统计桶，统计查询也排除 `admin` / `admin_page` 路由。GitHub 元数据接口失败或被限流时，同步回退到 `https://api.cafe-launcher.saibamidori.com/api/v2/launcher/releases`；资产地址与校验值仍按固定仓库校验。
 
 ## 项目结构
 

@@ -286,6 +286,7 @@
 
 - 总览的「今日」取 `daily` 最后一项；「较昨日」取倒数第二项。
 - 错误率 = `rejectedOrFailedRequests / requests`，除零返回 0。
+- 管理面板页面与 API 请求不写入统计桶；`readStatistics` 同时排除 `admin` / `admin_page` 路由，避免面板自身访问污染趋势、请求明细与 Top 文件。
 - 最新版本取 `/releases.releases[0]`；总体积为文件大小之和。
 - Top 5 直接使用 `/stats` 的文件行。
 - 所有时间按浏览器 IANA 时区格式化；统计日期字符串不再二次时区转换。
@@ -491,7 +492,7 @@ src/admin/                 # 已替换的生产面板
 
 ## 15. 实施验证结果（2026-11-27）
 
-- `npm run typecheck` 通过（根、test、`src/admin` 三段）；`npm test` 通过（85 个测试）。
+- `npm run typecheck` 通过（根、test、`src/admin` 三段）；`npm test` 通过（87 个测试）。
 - `npm run build:ui` 通过：12 个面板资源，HTML 697 字节；`npx wrangler deploy --dry-run` 通过，Worker 总上传 1910.33 KiB / gzip 435.14 KiB。
 - 面板体积：入口 JS 109.71KB gzip（React / Router / Query / 壳），图表共享 chunk 120.53KB gzip（Recharts），页面 chunk 3.01–4.44KB gzip，CSS 6.84KB gzip；低于 300KB 预算。
 - 真实 Worker + 严格 CSP（`default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`）下加载登录、总览、流量、版本、同步；控制台无 CSP 违规，Recharts tooltip 正常。

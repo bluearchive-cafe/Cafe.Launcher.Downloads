@@ -30,6 +30,7 @@ export interface StatisticsOptions {
 const RETENTION_DAYS = 92;
 const CLEANUP_KEY = '_state/stats-cleanup.json';
 const fullDownload = "t.route = 'download' AND t.method = 'GET' AND t.status = 200";
+const excludeDashboard = "t.route NOT IN ('admin', 'admin_page')";
 
 const requestSorts: Record<string, string> = {
 	day: 'days.day',
@@ -144,7 +145,7 @@ export async function readStatistics(db: D1Database, options: StatisticsOptions)
 			COALESCE(SUM(t.handler_ms), 0) AS handlerMs
 		FROM days
 		JOIN traffic_bucket t ON t.bucket >= days.start AND t.bucket < days.end
-		WHERE 1 = 1${predicate.sql}
+		WHERE 1 = 1 AND ${excludeDashboard}${predicate.sql}
 		GROUP BY days.day
 		ORDER BY days.day
 	`).bind(...predicate.bindings);
@@ -165,7 +166,7 @@ export async function readStatistics(db: D1Database, options: StatisticsOptions)
 				SELECT 1
 				FROM days
 				JOIN traffic_bucket t ON t.bucket >= days.start AND t.bucket < days.end
-				WHERE 1 = 1${predicate.sql}
+				WHERE 1 = 1 AND ${excludeDashboard}${predicate.sql}
 				GROUP BY days.day, t.route, t.tag, t.file, t.method, t.source, t.status
 			)
 		`).bind(...predicate.bindings);
@@ -190,7 +191,7 @@ export async function readStatistics(db: D1Database, options: StatisticsOptions)
 				COALESCE(SUM(t.handler_ms), 0) AS handlerMs
 			FROM days
 			JOIN traffic_bucket t ON t.bucket >= days.start AND t.bucket < days.end
-			WHERE 1 = 1${predicate.sql}
+			WHERE 1 = 1 AND ${excludeDashboard}${predicate.sql}
 			GROUP BY days.day, t.route, t.tag, t.file, t.method, t.source, t.status
 			ORDER BY ${requestSorts[sort]} ${orderDirection},
 				days.day DESC, t.route ASC, t.tag ASC, t.file ASC, t.method ASC, t.source ASC, t.status ASC
@@ -199,7 +200,7 @@ export async function readStatistics(db: D1Database, options: StatisticsOptions)
 
 	const [dailyResult, tableResult, countResult, firstResult] = await db.batch([
 		dailyQuery, tableQuery, countQuery,
-		db.prepare('SELECT MIN(bucket) AS first FROM traffic_bucket'),
+		db.prepare("SELECT MIN(bucket) AS first FROM traffic_bucket WHERE route NOT IN ('admin', 'admin_page')"),
 	]);
 
 	const byDay = new Map((dailyResult.results as unknown as DailySqlRow[]).map((row) => [row.day, row]));

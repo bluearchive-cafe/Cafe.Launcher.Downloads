@@ -536,6 +536,35 @@ describe('OpenAPI documentation', () => {
 describe('extended administration', () => {
   const headers = { Authorization: 'Bearer test-administrator-token' };
 
+  it('does not record dashboard traffic in the statistics bucket', async () => {
+    await call('/admin/stats', { headers });
+    const count = await env.STATS.prepare(
+      "SELECT COUNT(*) AS total FROM traffic_bucket WHERE route IN ('admin', 'admin_page')",
+    ).first<number>('total');
+    expect(count).toBe(0);
+  });
+
+  it('excludes existing dashboard rows from statistics', async () => {
+    const bucket = Math.floor(Date.now() / 900_000) * 900;
+    const insert = env.STATS.prepare(`INSERT INTO traffic_bucket
+      (bucket, route, tag, file, method, source, status, requests, response_bytes)
+      VALUES (?, ?, ?, ?, 'GET', 'none', ?, ?, ?)`);
+    await env.STATS.batch([
+      insert.bind(bucket, 'download', tag, setup, 200, 2, 20),
+      insert.bind(bucket, 'admin', '', '', 200, 9, 0),
+      insert.bind(bucket, 'admin_page', '', '', 200, 7, 0),
+    ]);
+    const stats = await call('/admin/stats?days=1&table=requests', { headers });
+    expect(stats.response.status).toBe(200);
+    const data = JSON.parse(stats.text);
+    expect(data.summary.requests).toBe(2);
+    expect(data.daily.at(-1).requests).toBe(2);
+    expect(data.rows.total).toBe(1);
+    expect(data.rows.items).toEqual([
+      expect.objectContaining({ route: 'download', tag, file: setup, requests: 2, declaredResponseBytes: 20 }),
+    ]);
+  });
+
   it('filters all statistics on the same UTC interval and fills days without requests', async () => {
     const today = new Date().toISOString().slice(0, 10);
     const bucket = Math.floor(Date.now() / 900_000) * 900;

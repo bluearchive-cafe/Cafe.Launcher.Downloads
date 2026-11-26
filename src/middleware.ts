@@ -20,9 +20,11 @@ export const requestAudit = createMiddleware<AppEnv>(async (c, next) => {
 		: 0;
 	const entry = { event: 'download_request', ...audit, method, status, responseBytes, durationMs: Date.now() - started };
 	console.log(entry);
-	c.executionCtx.waitUntil(recordRequest(c.env.STATS, entry).catch(() => {
-		console.error({ event: 'statistics_write_failed' });
-	}));
+	if (audit.route !== 'admin' && audit.route !== 'admin_page') {
+		c.executionCtx.waitUntil(recordRequest(c.env.STATS, entry).catch(() => {
+			console.error({ event: 'statistics_write_failed' });
+		}));
+	}
 });
 
 export function adminAccess(c: AppContext): Response | undefined {
