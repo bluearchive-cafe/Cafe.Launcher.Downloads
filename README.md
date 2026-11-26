@@ -25,7 +25,7 @@ Worker 从 GitHub Releases 同步最近若干版本的资产到 R2，只在 `SHA
 
 ### 管理面板
 
-在 `/v1/admin` 输入 `ADMIN_TOKEN` 后，可按日期窗口、版本或文件名查询流量，浏览已校验的版本和文件，复制下载链接与校验值，并发起一轮同步。统计按浏览器时区展示，支持每日趋势、指标切换、服务端分页与排序、CSV 导出。令牌存储在当前标签页的 `sessionStorage` 中，退出管理会清除令牌。复制的下载链接仍遵循服务的下载鉴权配置。
+在 `/v1/admin` 输入 `ADMIN_TOKEN` 后，默认进入总览：汇总镜像健康、今日请求 / 下载 / 流量 / 错误率、14 天趋势、最近同步、最新版本与 Top 5 文件。流量页支持按日期窗口、版本或文件名查询，每日趋势与指标切换、服务端分页与排序、CSV 导出；版本页可搜索、展开并复制下载链接与校验值；同步页可查看最近 20 轮批次并发起一轮同步。统计按浏览器时区展示。令牌存储在当前标签页的 `sessionStorage` 中，退出管理会清除令牌。复制的下载链接仍遵循服务的下载鉴权配置。设计说明见 [`docs/admin-redesign.md`](./docs/admin-redesign.md)。
 
 `GET /v1/admin/stats` 支持以下可选参数：
 
@@ -56,7 +56,7 @@ Worker 从 GitHub Releases 同步最近若干版本的资产到 R2，只在 `SHA
 
 - `src/index.ts` 导出 Worker 的 HTTP 和 Cron 入口，两条同步入口共用 `src/sync.ts` 中的批次逻辑；Cron 同时触发统计保留清理。
 - `src/time.ts` 负责 IANA 时区的本地日界与 DST；`src/contracts.ts` 是管理 API 的 zod 单一事实源。
-- `src/admin/` 是 Vite + Preact + Chart.js 管理面板；`src/generated/adminAssets.ts` 由 `npm run build:ui` 生成且不入库。
+- `src/admin/` 是 Vite + React + Tailwind + TanStack Query + Recharts 管理面板；`src/generated/adminAssets.ts` 由 `npm run build:ui` 生成且不入库。
 - `vite.config.mts` 与 `scripts/build-admin.mjs` 负责面板构建、哈希资源与内嵌；`package.json` 的 `predev` / `pretest` / `pretypecheck` / `predeploy` 自动重建。
 - `src/app.ts` 统一注册规范路由、兼容别名、请求策略和错误处理。`src/middleware.ts` 负责鉴权、限流和请求统计。[Hono 中间件指南](https://hono.dev/docs/guides/middleware) · [Cloudflare Scheduled Handler 示例](https://developers.cloudflare.com/workers/runtime-apis/handlers/scheduled/)
 - `src/routes/` 按接口维护 Chanfana 路由与 OpenAPI 定义，文档中分别声明公开接口和管理接口的 Bearer 鉴权。[Chanfana Hono 示例](https://github.com/cloudflare/chanfana/blob/main/docs/getting-started.md)
@@ -68,12 +68,13 @@ npm ci
 npm run cf-typegen
 npm run typecheck
 npm test
+npm run test:e2e
 npx wrangler deploy --dry-run
 npx wrangler d1 migrations apply cafe-launcher-downloads-stats --local
 npm run dev
 ```
 
-复制 `.dev.vars.example` 为 `.dev.vars` 配置本地令牌。`npm run dev` 会先构建面板，再并行启动 `wrangler dev`（8787）与 Vite（5173）；开发界面访问 `http://localhost:5173`，API 通过 Vite 代理到 Worker。生产页面由 Worker 在 `/v1/admin` 直接提供。测试在 workerd 中运行，R2 与缓存使用本地隔离存储；`npm test` 会通过 `pretest` 重建面板资源。
+复制 `.dev.vars.example` 为 `.dev.vars` 配置本地令牌。`npm run dev` 会先构建面板，再并行启动 `wrangler dev`（8787）与 Vite（5173）；开发界面访问 `http://localhost:5173`，API 通过 Vite 代理到 Worker。生产页面由 Worker 在 `/v1/admin` 直接提供。测试在 workerd 中运行，R2 与缓存使用本地隔离存储；`npm test` 会通过 `pretest` 重建面板资源。`npm run test:e2e` 使用 Playwright + axe，通过本机 Edge 在 8788 启动本地 Worker，覆盖登录成功/失败、四页、axe、375 移动抽屉以及 1024/768 无横向溢出检查；可用 `PLAYWRIGHT_CHANNEL=chrome` 切换浏览器。
 
 ## 部署
 

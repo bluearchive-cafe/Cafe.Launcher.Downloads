@@ -1,4 +1,4 @@
-import type { TrafficRoute } from './router';
+import type { StatsOrder, StatsSort, StatsTable } from '../../contracts';
 
 export const PAGE_SIZE = 20;
 const prefix = '/v1/admin';
@@ -6,7 +6,7 @@ const prefix = '/v1/admin';
 export class ApiError extends Error {
 	status: number;
 	code: string;
-	details: unknown;
+	details?: unknown;
 
 	constructor(status: number, code: string, message: string, details?: unknown) {
 		super(message);
@@ -21,6 +21,14 @@ interface ApiOptions {
 	method?: string;
 	signal?: AbortSignal;
 	acceptStatuses?: number[];
+}
+
+function notifyUnauthorized() {
+	try {
+		window.dispatchEvent(new Event('cafe-admin-unauthorized'));
+	} catch {
+		// Non-browser test or worker context.
+	}
 }
 
 async function responseError(response: Response): Promise<ApiError> {
@@ -47,47 +55,67 @@ export async function api<T>(path: string, token: string, options: ApiOptions = 
 		headers: { Authorization: `Bearer ${token}` },
 	});
 	if (!response.ok && !options.acceptStatuses?.includes(response.status)) {
+		if (response.status === 401) notifyUnauthorized();
 		throw await responseError(response);
 	}
 	return response.json() as Promise<T>;
 }
 
-export async function apiCsv(path: string, token: string, signal?: AbortSignal): Promise<{ blob: Blob; filename: string }> {
+export async function apiCsv(
+	path: string,
+	token: string,
+	signal?: AbortSignal,
+): Promise<{ blob: Blob; filename: string }> {
 	const response = await fetch(prefix + path, {
 		signal,
 		cache: 'no-store',
 		redirect: 'error',
 		headers: { Authorization: `Bearer ${token}` },
 	});
-	if (!response.ok) throw await responseError(response);
+	if (!response.ok) {
+		if (response.status === 401) notifyUnauthorized();
+		throw await responseError(response);
+	}
 	const disposition = response.headers.get('Content-Disposition') ?? '';
 	const filename = /filename="([^"]+)"/.exec(disposition)?.[1] ?? 'stats.csv';
 	return { blob: await response.blob(), filename };
 }
 
-function queryFor(route: TrafficRoute, timeZone: string, paged: boolean): string {
-	const params = new URLSearchParams({
-		days: String(route.days),
-		tz: timeZone,
-		table: route.table,
-		order: route.order,
+export interface StatsParams {
+	days: number;
+	tz: string;
+	table: StatsTable;
+	limit: number;
+	offset: number;
+	sort?: StatsSort;
+	order: StatsOrder;
+	tag?: string;
+	file?: string;
+}
+
+function statsQuery(params: StatsParams, paged: boolean): URLSearchParams {
+	const query = new URLSearchParams({
+		days: String(params.days),
+		tz: params.tz,
+		table: params.table,
+		order: params.order,
 	});
-	if (route.tag) params.set('tag', route.tag);
-	if (route.file) params.set('file', route.file);
-	if (route.sort) params.set('sort', route.sort);
+	if (params.tag) query.set('tag', params.tag);
+	if (params.file) query.set('file', params.file);
+	if (params.sort) query.set('sort', params.sort);
 	if (paged) {
-		params.set('limit', String(PAGE_SIZE));
-		params.set('offset', String((route.page - 1) * PAGE_SIZE));
+		query.set('limit', String(params.limit));
+		query.set('offset', String(params.offset));
 	}
-	return params.toString();
+	return query;
 }
 
-export function statsPath(route: TrafficRoute, timeZone: string): string {
-	return `/stats?${queryFor(route, timeZone, true)}`;
+export function statsPath(params: StatsParams): string {
+	return `/stats?${statsQuery(params, true).toString()}`;
 }
 
-export function exportPath(route: TrafficRoute, timeZone: string): string {
-	return `/stats/export?${queryFor(route, timeZone, false)}`;
+export function exportPath(params: StatsParams): string {
+	return `/stats/export?${statsQuery(params, false).toString()}`;
 }
 
 export function errorMessage(error: unknown): string {

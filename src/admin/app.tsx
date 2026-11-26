@@ -1,11 +1,16 @@
-import { useEffect, useState } from 'preact/hooks';
-import { ApiError, api } from './api';
-import { Login } from './components/Login';
-import { Sidebar } from './components/Sidebar';
-import { defaultTrafficRoute, useRoute, type Route, type View } from './router';
-import { ReleasesView } from './views/ReleasesView';
-import { SyncView } from './views/SyncView';
-import { TrafficView } from './views/TrafficView';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { lazy, Suspense, useEffect, useState } from 'react';
+import { HashRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { AppShell } from './components/shell';
+import { ToastProvider } from './components/toast';
+import { Skeleton } from './components/ui';
+import { ApiError, api, errorMessage } from './lib/api';
+import { Login } from './pages/Login';
+
+const Overview = lazy(() => import('./pages/Overview').then((module) => ({ default: module.Overview })));
+const Traffic = lazy(() => import('./pages/Traffic').then((module) => ({ default: module.Traffic })));
+const Releases = lazy(() => import('./pages/Releases').then((module) => ({ default: module.Releases })));
+const Sync = lazy(() => import('./pages/Sync').then((module) => ({ default: module.Sync })));
 
 const tokenKey = 'cafe-mirror-admin-token';
 
@@ -26,85 +31,92 @@ function saveToken(value: string) {
 	}
 }
 
+function PageFallback() {
+	return (
+		<div className="animate-fade-in" aria-busy="true">
+			<div className="mb-5 flex items-end justify-between gap-4">
+				<div className="grid gap-2">
+					<Skeleton className="h-7 w-32" />
+					<Skeleton className="h-3 w-64 max-w-full" />
+				</div>
+				<Skeleton className="h-9 w-28" />
+			</div>
+			<Skeleton className="h-[118px] w-full" />
+			<div className="mt-3 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+				{Array.from({ length: 4 }).map((_, index) => <Skeleton key={index} className="h-[104px]" />)}
+			</div>
+			<Skeleton className="mt-3 h-[360px] w-full" />
+		</div>
+	);
+}
+
 export function App() {
-	const [route, navigate] = useRoute();
+	const [queryClient] = useState(() => new QueryClient({
+		defaultOptions: {
+			queries: {
+				retry: 1,
+				staleTime: 30_000,
+				refetchOnWindowFocus: true,
+			},
+		},
+	}));
 	const [token, setToken] = useState(readToken);
 	const [loginMessage, setLoginMessage] = useState('');
-	const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 
 	useEffect(() => {
-		document.title = route.view === 'traffic'
-			? '下载统计 · Cafe Launcher 下载镜像'
-			: route.view === 'releases'
-				? '版本目录 · Cafe Launcher 下载镜像'
-				: '同步记录 · Cafe Launcher 下载镜像';
-	}, [route.view]);
+		const onUnauthorized = () => {
+			saveToken('');
+			setToken('');
+			setLoginMessage('管理员令牌已失效，请重新连接。');
+			queryClient.clear();
+		};
+		window.addEventListener('cafe-admin-unauthorized', onUnauthorized);
+		return () => window.removeEventListener('cafe-admin-unauthorized', onUnauthorized);
+	}, [queryClient]);
 
-	async function login(value: string): Promise<string | null> {
+	async function handleLogin(value: string): Promise<string | null> {
 		try {
 			await api('/status', value);
 			saveToken(value);
 			setToken(value);
 			setLoginMessage('');
+			queryClient.clear();
 			return null;
 		} catch (error) {
-			return error instanceof ApiError && error.status === 401
-				? '管理员令牌无效。'
-				: '无法连接管理接口，请稍后重试。';
+			if (error instanceof ApiError && error.status === 401) return '管理员令牌无效。';
+			return errorMessage(error);
 		}
-	}
-
-	function unauthorized() {
-		saveToken('');
-		setToken('');
-		setLoginMessage('管理员令牌已失效，请重新连接。');
 	}
 
 	function logout() {
 		saveToken('');
 		setToken('');
 		setLoginMessage('');
-	}
-
-	function go(view: View) {
-		if (view === 'traffic') navigate(route.view === 'traffic' ? route : defaultTrafficRoute());
-		else if (view === 'releases') navigate({ view, q: route.view === 'releases' ? route.q : undefined });
-		else navigate({ view: 'sync' });
+		queryClient.clear();
 	}
 
 	return (
-		<div class="layout">
-			<Sidebar view={route.view} connected={Boolean(token)} onNavigate={go} onLogout={logout} />
-			<main id="main" tabIndex={-1}>
-				{!token && <Login message={loginMessage} onLogin={login} />}
-				{token && route.view === 'traffic' && (
-					<TrafficView
-						token={token}
-						timeZone={timeZone}
-						route={route}
-						navigate={navigate}
-						onUnauthorized={unauthorized}
-					/>
+		<QueryClientProvider client={queryClient}>
+			<ToastProvider>
+				{token ? (
+					<HashRouter>
+						<AppShell onLogout={logout}>
+							<Suspense fallback={<PageFallback />}>
+								<Routes>
+									<Route path="/" element={<Navigate to="/overview" replace />} />
+									<Route path="/overview" element={<Overview token={token} />} />
+									<Route path="/traffic" element={<Traffic token={token} />} />
+									<Route path="/releases" element={<Releases token={token} />} />
+									<Route path="/sync" element={<Sync token={token} />} />
+									<Route path="*" element={<Navigate to="/overview" replace />} />
+								</Routes>
+							</Suspense>
+						</AppShell>
+					</HashRouter>
+				) : (
+					<Login onLogin={handleLogin} message={loginMessage} />
 				)}
-				{token && route.view === 'releases' && (
-					<ReleasesView
-						token={token}
-						timeZone={timeZone}
-						route={route}
-						navigate={navigate}
-						onUnauthorized={unauthorized}
-					/>
-				)}
-				{token && route.view === 'sync' && (
-					<SyncView
-						token={token}
-						timeZone={timeZone}
-						route={route}
-						navigate={navigate}
-						onUnauthorized={unauthorized}
-					/>
-				)}
-			</main>
-		</div>
+			</ToastProvider>
+		</QueryClientProvider>
 	);
 }

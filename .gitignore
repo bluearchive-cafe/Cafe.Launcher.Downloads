@@ -171,3 +171,7 @@ dist
 
 # Generated admin bundle
 src/generated/
+
+# Playwright
+test-results/
+playwright-report/

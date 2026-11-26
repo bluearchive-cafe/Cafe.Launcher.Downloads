@@ -1,17 +1,31 @@
 import { describe, expect, it } from 'vitest';
-import { defaultTrafficRoute, parseRoute, routeHash } from '../src/admin/routeState';
-import { formatBytes, formatMetric, metricValue } from '../src/admin/format';
+import { formatBytes, formatMetric, metricValue } from '../src/admin/lib/format';
+import {
+	parseReleasesSearch, parseTrafficSearch, releasesSearch, trafficSearch,
+} from '../src/admin/lib/routeState';
 
-describe('admin router', () => {
+describe('admin traffic state', () => {
 	it('parses defaults and clamps invalid values', () => {
-		expect(parseRoute('')).toMatchObject(defaultTrafficRoute());
-		expect(parseRoute('#/traffic?days=999&table=nope&page=0&order=sideways&metric=nope&sort=status'))
-			.toMatchObject({ view: 'traffic', days: 30, table: 'files', page: 1, order: 'desc', metric: 'requests', sort: undefined });
+		expect(parseTrafficSearch(new URLSearchParams(''))).toEqual({
+			days: 30,
+			table: 'files',
+			page: 1,
+			order: 'desc',
+			metric: 'requests',
+		});
+		const invalid = parseTrafficSearch(new URLSearchParams('days=999&table=nope&page=0&order=sideways&metric=nope&sort=status'));
+		expect(invalid).toMatchObject({
+			days: 30,
+			table: 'files',
+			page: 1,
+			order: 'desc',
+			metric: 'requests',
+		});
+		expect(invalid.sort).toBeUndefined();
 	});
 
 	it('round-trips filters, table, pagination, sort and metric', () => {
-		const route = {
-			view: 'traffic' as const,
+		const state = {
 			days: 7,
 			tag: 'v1.2.3',
 			file: 'setup',
@@ -21,20 +35,26 @@ describe('admin router', () => {
 			order: 'asc' as const,
 			metric: 'downloads' as const,
 		};
-		expect(parseRoute(routeHash(route))).toEqual(route);
+		expect(parseTrafficSearch(trafficSearch(state))).toEqual(state);
 	});
 
-	it('keeps release search in the hash', () => {
-		const route = { view: 'releases' as const, q: 'v1.2.3 setup' };
-		expect(parseRoute(routeHash(route))).toEqual(route);
+	it('keeps release search', () => {
+		const search = { q: 'v1.2.3 setup' };
+		expect(parseReleasesSearch(releasesSearch(search))).toEqual(search);
 	});
 
 	it('rejects a sort that does not belong to the selected table', () => {
-		const files = parseRoute('#/traffic?table=files&sort=status');
-		const requests = parseRoute('#/traffic?table=requests&sort=status');
-		if (files.view !== 'traffic' || requests.view !== 'traffic') throw new Error('unexpected route');
+		const files = parseTrafficSearch(new URLSearchParams('table=files&sort=status'));
+		const requests = parseTrafficSearch(new URLSearchParams('table=requests&sort=status'));
 		expect(files.sort).toBeUndefined();
 		expect(requests.sort).toBe('status');
+	});
+
+	it('trims and truncates text filters', () => {
+		const file = 'x'.repeat(250);
+		const state = parseTrafficSearch(new URLSearchParams({ tag: ' v1.2.3 ', file }));
+		expect(state.tag).toBe('v1.2.3');
+		expect(state.file).toHaveLength(200);
 	});
 });
 

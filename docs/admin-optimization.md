@@ -1,6 +1,8 @@
 # 管理面板与统计 API 优化方案
 
-> 状态：Phase 1–2 已实施；Phase 3（Playwright/CI）待做
+> 后续：管理面板已于 2026-11-27 重新设计并替换为 React 面板，见 [`docs/admin-redesign.md`](./admin-redesign.md)；Playwright + axe 已接入，CI 仍待做。本文件保留为上一轮优化记录。
+>
+> 状态：Phase 1–2 已实施；Phase 3（Playwright/CI）部分完成
 > 日期：2026-11-26
 > 范围：管理面板、`/v1/admin` API、统计写入与读取。公开下载/目录 API 与同步核心保持不变。
 

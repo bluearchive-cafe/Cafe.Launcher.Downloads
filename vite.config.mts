@@ -1,10 +1,11 @@
-import preact from '@preact/preset-vite';
+import tailwindcss from '@tailwindcss/vite';
+import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
 
 export default defineConfig(({ command }) => ({
 	root: 'src/admin',
 	base: command === 'build' ? '/v1/admin/assets/' : '/',
-	plugins: [preact()],
+	plugins: [react(), tailwindcss()],
 	build: {
 		outDir: '../../dist/admin',
 		emptyOutDir: true,
